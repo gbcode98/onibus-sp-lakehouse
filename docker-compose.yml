@@ -1,0 +1,162 @@
+name: onibus-sp-lakehouse
+
+# Credenciais do RustFS (S3), iguais para o catálogo e para a aplicação.
+x-s3-env: &s3-env
+  S3_ENDPOINT: rustfs:9000
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-lakehouse}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-lakehouse-local-secret}
+  S3_BUCKET: lakehouse
+  S3_REGION: us-east-1
+  # O RustFS dispensa os checksums extras que os SDKs da AWS mandam por padrão.
+  AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+  AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: docker/app.Dockerfile
+  image: onibus-sp-lakehouse/app:local
+  restart: unless-stopped
+
+services:
+  # ------------------------------------------------------------ armazenamento
+  rustfs-permissoes:
+    # O RustFS roda com o usuário 10001; o volume nasce como root.
+    image: alpine:3.24
+    command: chown -R 10001:10001 /data
+    volumes:
+      - rustfs-data:/data
+    restart: "no"
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-lakehouse}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-lakehouse-local-secret}
+    ports:
+      - "9000:9000" # API S3
+      - "9001:9001" # console web
+    volumes:
+      - rustfs-data:/data
+    depends_on:
+      rustfs-permissoes:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # --------------------------------------------------------- catálogo Iceberg
+  iceberg-rest:
+    # Implementação de referência do catálogo REST do Apache Iceberg (JDBC + SQLite).
+    image: apache/iceberg-rest-fixture:1.10.1
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-lakehouse}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-lakehouse-local-secret}
+      AWS_REGION: us-east-1
+      AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+      CATALOG_WAREHOUSE: s3://lakehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://rustfs:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      # Fora do /tmp para o catálogo sobreviver a um restart (volume na home do usuário iceberg).
+      CATALOG_URI: jdbc:sqlite:/home/iceberg/iceberg_catalog.db?journal_mode=WAL
+    ports:
+      - "8181:8181"
+    volumes:
+      - iceberg-catalogo:/home/iceberg
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # --------------------------------------------------------------- streaming
+  redpanda:
+    image: redpandadata/redpanda:v26.3.2
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr redpanda:33145
+      - --advertise-rpc-addr redpanda:33145
+      - --mode dev-container
+      - --smp 1
+      - --default-log-level=info
+    ports:
+      - "19092:19092" # Kafka para clientes fora do Docker
+      - "18081:18081" # Schema Registry
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    restart: unless-stopped
+
+  console:
+    image: redpandadata/console:v3.15.0
+    entrypoint: /bin/sh
+    command: -c 'echo "$$CONSOLE_CONFIG_FILE" > /tmp/config.yml && /app/console'
+    environment:
+      CONFIG_FILEPATH: /tmp/config.yml
+      CONSOLE_CONFIG_FILE: |
+        kafka:
+          brokers: ["redpanda:9092"]
+    ports:
+      - "8080:8080"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # -------------------------------------------------------------- aplicação
+  produtor:
+    <<: *app
+    command: ["onibus", "produtor"]
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      FONTE: ${FONTE:-api}
+      SPTRANS_TOKEN: ${SPTRANS_TOKEN:-}
+      GRAVACAO: ${GRAVACAO:-/app/dados/exemplo/gravacao-sintetica.jsonl}
+      INTERVALO_SEGUNDOS: ${INTERVALO_SEGUNDOS:-30}
+    volumes:
+      - ./dados/gravacoes:/app/dados/gravacoes:ro
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  bronze:
+    <<: *app
+    command: ["onibus", "bronze"]
+    environment:
+      <<: *s3-env
+      KAFKA_BROKERS: redpanda:9092
+      ICEBERG_REST_URI: http://iceberg-rest:8181
+      LOTE_MAX_MENSAGENS: ${LOTE_MAX_MENSAGENS:-50000}
+      LOTE_MAX_SEGUNDOS: ${LOTE_MAX_SEGUNDOS:-60}
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+      iceberg-rest:
+        condition: service_started
+
+volumes:
+  rustfs-data:
+  iceberg-catalogo:
+  redpanda-data:
