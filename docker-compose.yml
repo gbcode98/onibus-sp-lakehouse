@@ -11,6 +11,34 @@ x-s3-env: &s3-env
   AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
   AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
 
+# Dagster: webserver e daemon usam a mesma imagem e as mesmas variáveis.
+x-dagster: &dagster
+  build:
+    context: .
+    dockerfile: docker/dagster.Dockerfile
+  image: onibus-sp-lakehouse/dagster:local
+  environment:
+    <<: *s3-env
+    ICEBERG_REST_URI: http://iceberg-rest:8181
+    TRINO_HOST: trino
+    TRINO_PORT: "8080"
+    GTFS_URL: ${GTFS_URL:-}
+    AUTOMACOES_ATIVAS: ${AUTOMACOES_ATIVAS:-true}
+    DAGSTER_PG_HOST: dagster-postgres
+    DAGSTER_PG_USUARIO: dagster
+    DAGSTER_PG_SENHA: ${DAGSTER_PG_SENHA:-dagster-local}
+    DAGSTER_PG_BANCO: dagster
+  depends_on:
+    dagster-postgres:
+      condition: service_healthy
+    rustfs:
+      condition: service_healthy
+    iceberg-rest:
+      condition: service_started
+    trino:
+      condition: service_healthy
+  restart: unless-stopped
+
 x-app: &app
   build:
     context: .
@@ -158,22 +186,6 @@ services:
       iceberg-rest:
         condition: service_started
 
-  gtfs:
-    # Carga do GTFS (linhas, paradas, trajetos, frequências). Roda uma vez na subida;
-    # só regrava se o arquivo mudou. O agendamento diário entra com o Dagster (etapa 4).
-    <<: *app
-    command: ["onibus", "gtfs"]
-    environment:
-      <<: *s3-env
-      ICEBERG_REST_URI: http://iceberg-rest:8181
-      GTFS_URL: ${GTFS_URL:-}
-    restart: on-failure:3
-    depends_on:
-      rustfs:
-        condition: service_healthy
-      iceberg-rest:
-        condition: service_started
-
   silver:
     # Spark Structured Streaming: Redpanda -> silver.posicoes e silver.posicoes_rejeitadas.
     build:
@@ -226,8 +238,8 @@ services:
     restart: unless-stopped
 
   dbt:
-    # Camada gold. Roda sob demanda: docker compose run --rm dbt build
-    # (o agendamento entra com o Dagster, na etapa 4).
+    # dbt avulso, para desenvolver os modelos: docker compose run --rm dbt build
+    # (em operação, quem roda o dbt é o Dagster).
     build:
       context: .
       dockerfile: docker/dbt.Dockerfile
@@ -240,7 +252,35 @@ services:
       trino:
         condition: service_healthy
 
+  # ------------------------------------------------------------ orquestração
+  dagster-postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: dagster
+      POSTGRES_PASSWORD: ${DAGSTER_PG_SENHA:-dagster-local}
+      POSTGRES_DB: dagster
+    volumes:
+      - dagster-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dagster -d dagster"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  dagster-webserver:
+    # UI em http://localhost:3000: linhagem, execuções, agendas e verificações.
+    <<: *dagster
+    ports:
+      - "3000:3000"
+
+  dagster-daemon:
+    # Dispara agendas e sensores e tira as execuções da fila.
+    <<: *dagster
+    command: ["dagster-daemon", "run", "-m", "onibus.orquestracao"]
+
 volumes:
+  dagster-postgres:
   rustfs-data:
   iceberg-catalogo:
   redpanda-data:

@@ -1,0 +1,28 @@
+# Instância do Dagster: histórico de execuções, eventos e agendas no Postgres.
+storage:
+  postgres:
+    postgres_db:
+      hostname:
+        env: DAGSTER_PG_HOST
+      username:
+        env: DAGSTER_PG_USUARIO
+      password:
+        env: DAGSTER_PG_SENHA
+      db_name:
+        env: DAGSTER_PG_BANCO
+      port: 5432
+
+# Execuções entram numa fila; o daemon tira da fila respeitando os limites abaixo.
+run_coordinator:
+  module: dagster.core.run_coordinator
+  class: QueuedRunCoordinator
+  config:
+    max_concurrent_runs: 4
+    tag_concurrency_limits:
+      # dbt build e manutenção escrevem pelo Trino nas mesmas tabelas: um de cada vez.
+      - key: lakehouse/escrita
+        value: trino
+        limit: 1
+
+telemetry:
+  enabled: false
