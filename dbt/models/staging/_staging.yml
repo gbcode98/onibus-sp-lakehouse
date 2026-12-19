@@ -1,0 +1,45 @@
+models:
+  - name: stg_posicoes
+    description: Posições da silver, uma por veículo e horário de GPS.
+    columns:
+      - name: prefixo
+        data_tests: [not_null]
+      - name: posicao_em
+        data_tests: [not_null]
+      - name: capturado_em
+        data_tests: [not_null]
+
+  - name: stg_rejeitadas
+    description: Posições recusadas na silver.
+    columns:
+      - name: motivo
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: "{{ var('motivos_rejeicao') }}"
+
+  - name: stg_linhas
+    description: Linhas do GTFS por letreiro e sentido.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "letreiro || '|' || cast(sentido as varchar)"
+    columns:
+      - name: trip_id
+        data_tests: [unique, not_null]
+      - name: sentido
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [1, 2]
+                quote: false
+
+  - name: stg_trajetos
+    description: Pontos dos trajetos com distância acumulada em metros.
+
+  - name: stg_frequencias
+    description: Intervalo planejado (segundos) por viagem e hora do dia.
+    columns:
+      - name: hora
+        data_tests:
+          - not_null

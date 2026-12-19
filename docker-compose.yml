@@ -69,6 +69,8 @@ services:
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
       # Fora do /tmp para o catálogo sobreviver a um restart (volume na home do usuário iceberg).
       CATALOG_URI: jdbc:sqlite:/home/iceberg/iceberg_catalog.db?journal_mode=WAL
+      # Esquema V1 do catálogo JDBC: necessário para views do Iceberg (staging do dbt).
+      CATALOG_JDBC_SCHEMA__VERSION: V1
     ports:
       - "8181:8181"
     volumes:
@@ -197,6 +199,46 @@ services:
         condition: service_healthy
       iceberg-rest:
         condition: service_started
+
+  # -------------------------------------------------------------- consulta
+  trino:
+    image: trinodb/trino:484
+    environment:
+      <<: *s3-env
+      S3_URL: http://rustfs:9000
+      ICEBERG_REST_URI: http://iceberg-rest:8181
+      JAVA_TOOL_OPTIONS: -Xmx2G
+    ports:
+      - "8088:8080" # Trino (UI em /ui); a 8080 é do Redpanda Console
+    volumes:
+      - ./docker/trino/catalog:/etc/trino/catalog:ro
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    depends_on:
+      rustfs:
+        condition: service_healthy
+      iceberg-rest:
+        condition: service_started
+    restart: unless-stopped
+
+  dbt:
+    # Camada gold. Roda sob demanda: docker compose run --rm dbt build
+    # (o agendamento entra com o Dagster, na etapa 4).
+    build:
+      context: .
+      dockerfile: docker/dbt.Dockerfile
+    image: onibus-sp-lakehouse/dbt:local
+    environment:
+      TRINO_HOST: trino
+      TRINO_PORT: "8080"
+    profiles: ["sob-demanda"]
+    depends_on:
+      trino:
+        condition: service_healthy
 
 volumes:
   rustfs-data:

@@ -12,3 +12,8 @@ dist/
 # Segredos e gravações locais da API
 .env
 dados/gravacoes/
+
+# dbt
+dbt/target/
+dbt/logs/
+dbt/.user.yml

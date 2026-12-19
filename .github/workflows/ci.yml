@@ -28,13 +28,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - run: pip install -e ".[dev,spark]"
+      - run: pip install -e ".[dev,spark,dbt]"
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -rs
+      - name: Validar o projeto dbt
+        working-directory: dbt
+        run: dbt parse --profiles-dir .
 
   e2e:
-    name: Streaming completo (Docker + Redpanda + Spark + Iceberg)
+    name: Pipeline completo (Docker + Redpanda + Spark + Iceberg + Trino + dbt)
     needs: testes
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -59,6 +62,23 @@ jobs:
           python3 scripts/esperar_tabela.py silver.posicoes "registros > 0 and com_gtfs > 0"
           python3 scripts/esperar_tabela.py silver.posicoes_rejeitadas \
             "motivos.get('coordenada_fora_da_regiao', 0) > 0"
+      - name: dbt build (testes unitários, modelos e testes de dados)
+        run: docker compose run --rm dbt build
+      - name: dbt build de novo (caminho incremental)
+        run: docker compose run --rm dbt build --select int_deslocamentos+
+      - name: Atualização da silver (dbt source freshness)
+        run: docker compose run --rm dbt source freshness
+      - name: Conferir a camada gold pelo Trino
+        run: |
+          consulta() { docker compose exec -T trino trino --output-format ALIGNED --execute "$1"; }
+          consulta "SELECT letreiro, sentido, nome_linha, data, hora, deslocamentos, veiculos,
+                           velocidade_media_kmh, pct_parado
+                    FROM lakehouse.gold.velocidade_linha_hora ORDER BY letreiro, sentido, data, hora"
+          consulta "SELECT * FROM lakehouse.gold.qualidade_hora ORDER BY data, hora"
+          linhas=$(docker compose exec -T trino trino --output-format TSV \
+            --execute "SELECT count(*) FROM lakehouse.gold.velocidade_linha_hora")
+          echo "velocidade_linha_hora: $linhas linhas"
+          test "$linhas" -gt 0
       - name: Tópico no Redpanda
         run: docker compose exec -T redpanda rpk topic describe onibus.posicoes
       - name: Logs em caso de falha

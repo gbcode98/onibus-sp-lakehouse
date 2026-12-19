@@ -1,0 +1,36 @@
+name: onibus_sp
+version: "1.0.0"
+profile: onibus_sp
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+clean-targets: ["target", "logs"]
+
+vars:
+  fuso: America/Sao_Paulo
+  # Deslocamento acima disso é salto de GPS, não velocidade real.
+  velocidade_maxima_kmh: 100
+  # Um ônibus "passou" pelo ponto de controle se chegou a menos disso dele.
+  raio_passagem_m: 300
+  # Janela usada para calcular o intervalo entre ônibus (headway).
+  dias_headway: 7
+  motivos_rejeicao:
+    - json_invalido
+    - sem_prefixo
+    - sem_horario_da_posicao
+    - coordenada_fora_da_regiao
+    - posicao_no_futuro
+    - posicao_desatualizada
+
+models:
+  onibus_sp:
+    staging:
+      +schema: staging
+      +materialized: view
+    intermediario:
+      +schema: intermediario
+      +materialized: table
+    gold:
+      +schema: gold
+      +materialized: table
