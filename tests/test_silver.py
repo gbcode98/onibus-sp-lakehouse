@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from conftest import GRAVACAO_EXEMPLO
@@ -41,6 +43,28 @@ def _kafka(spark: SparkSession, valores: list[bytes], timestamp: datetime = AGOR
     return spark.createDataFrame(linhas, ESQUEMA_KAFKA)
 
 
+def _deduplicado_em_streaming(spark: SparkSession, pasta: Path, valores: list[bytes]) -> DataFrame:
+    """Passa as mensagens por um streaming de verdade (a deduplicação só existe em streaming).
+
+    As mensagens viram arquivos Parquet; o Spark lê a pasta como fonte de streaming, processa
+    tudo o que há (availableNow) e grava num sink em memória.
+    """
+    origem = pasta / "origem"
+    _kafka(spark, valores).write.parquet(str(origem))
+    fluxo = spark.readStream.schema(ESQUEMA_KAFKA).parquet(str(origem))
+    nome = f"dedup_{uuid.uuid4().hex}"
+    consulta = (
+        silver.deduplicar(silver.interpretar(fluxo), "10 minutes")
+        .writeStream.format("memory")
+        .queryName(nome)
+        .option("checkpointLocation", str(pasta / "checkpoint"))
+        .trigger(availableNow=True)
+        .start()
+    )
+    consulta.awaitTermination()
+    return spark.table(nome)
+
+
 def _evento(**campos) -> bytes:
     evento = {
         "capturado_em": AGORA.isoformat(),
@@ -76,9 +100,9 @@ def test_interpretar_tipa_os_campos(spark):
     assert linha.chave_dedup == "90101|2026-12-20T14:59:40"
 
 
-def test_json_invalido_nao_vira_duplicata_de_outro(spark):
-    df = silver.interpretar(_kafka(spark, [b"{quebrado", b"[1, 2]", _evento(), _evento()]))
-    linhas = silver.deduplicar(df, "10 minutes").collect()
+def test_json_invalido_nao_vira_duplicata_de_outro(spark, tmp_path):
+    valores = [b"{quebrado", b"[1, 2]", _evento(), _evento()]
+    linhas = _deduplicado_em_streaming(spark, tmp_path, valores).collect()
 
     validos = [linha for linha in linhas if linha.json_valido]
     invalidos = [linha for linha in linhas if not linha.json_valido]
@@ -125,14 +149,14 @@ def test_enriquecer_com_o_gtfs(spark):
     assert linhas["3"].linha_no_gtfs is False
 
 
-def test_gravacao_de_exemplo_inteira(spark, kafka):
+def test_gravacao_de_exemplo_inteira(spark, kafka, tmp_path):
     """Seis capturas da gravação: 60 eventos novos, um deles com falha de GPS (0, 0)."""
     produtor = Produtor(FonteGravacao(GRAVACAO_EXEMPLO, relogio=lambda: AGORA), kafka, "t")
     for _ in range(6):
         produtor.ciclo()
     valores = [mensagem["valor"] for mensagem in kafka.enviadas]
 
-    df = silver.classificar(silver.deduplicar(silver.interpretar(_kafka(spark, valores)), "10 min"))
+    df = silver.classificar(_deduplicado_em_streaming(spark, tmp_path, valores))
     motivos = {linha.motivo: linha["count"] for linha in df.groupBy("motivo").count().collect()}
     assert motivos == {None: 59, "coordenada_fora_da_regiao": 1}
 
