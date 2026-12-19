@@ -20,6 +20,15 @@ dependencies = [
 spark = ["pyspark==4.1.4"]
 # Só para validar o projeto dbt (dbt parse) fora do Docker.
 dbt = ["dbt-trino==1.12.0"]
+# Orquestração (imagem do Dagster). O protobuf 7 que o Dagster aceita quebra o dbt.
+dagster = [
+    "dagster==1.13.35",
+    "dagster-webserver==1.13.35",
+    "dagster-postgres==0.29.35",
+    "dagster-dbt==0.29.35",
+    "dbt-trino==1.12.0",
+    "protobuf>=6,<7",
+]
 dev = [
     "pyiceberg[sql-sqlite]>=0.10",
     "pytest>=8",
