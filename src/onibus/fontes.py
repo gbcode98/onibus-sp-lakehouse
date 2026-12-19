@@ -1,0 +1,100 @@
+"""De onde vêm as capturas: a API ao vivo ou uma gravação reproduzida em loop.
+
+Uma gravação é um arquivo JSON Lines (opcionalmente .gz) com uma captura por linha:
+``{"capturado_em": "<ISO 8601>", "resposta": <JSON cru de GET /Posicao>}``.
+"""
+
+from __future__ import annotations
+
+import copy
+import gzip
+import json
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import IO, Any, Protocol
+
+from onibus.sptrans import ClienteOlhoVivo, instante_utc
+
+Captura = tuple[datetime, dict[str, Any]]
+
+
+def agora() -> datetime:
+    return datetime.now(UTC)
+
+
+class Fonte(Protocol):
+    def capturar(self) -> Captura: ...
+
+
+class FonteApi:
+    """Captura ao vivo pela API Olho Vivo."""
+
+    def __init__(self, cliente: ClienteOlhoVivo, relogio: Callable[[], datetime] = agora) -> None:
+        self._cliente = cliente
+        self._relogio = relogio
+
+    def capturar(self) -> Captura:
+        capturado_em = self._relogio()
+        return capturado_em, self._cliente.posicoes()
+
+
+class FonteGravacao:
+    """Reproduz uma gravação em loop, trazendo os horários para o presente.
+
+    A cada volta, todos os horários são deslocados para que a primeira captura
+    aconteça "agora". Assim o restante do pipeline enxerga dados recentes.
+    """
+
+    def __init__(self, caminho: Path | str, relogio: Callable[[], datetime] = agora) -> None:
+        self._capturas = list(ler_gravacao(caminho))
+        if not self._capturas:
+            raise ValueError(f"Gravação vazia: {caminho}")
+        self._relogio = relogio
+        self._indice = 0
+        self._delta = timedelta(0)
+
+    def capturar(self) -> Captura:
+        if self._indice == 0:
+            self._delta = self._relogio() - self._capturas[0][0]
+        capturado_em, resposta = self._capturas[self._indice]
+        self._indice = (self._indice + 1) % len(self._capturas)
+        return capturado_em + self._delta, deslocar(resposta, self._delta)
+
+
+def deslocar(resposta: dict[str, Any], delta: timedelta) -> dict[str, Any]:
+    """Copia a resposta somando ``delta`` aos horários dos veículos e à hora de referência."""
+    nova = copy.deepcopy(resposta)
+    if hr := nova.get("hr"):
+        base = datetime.strptime(hr, "%H:%M")
+        nova["hr"] = (base + delta).strftime("%H:%M")
+    for linha in nova.get("l") or []:
+        for veiculo in linha.get("vs") or []:
+            if (ta := instante_utc(veiculo.get("ta"))) is not None:
+                veiculo["ta"] = (ta + delta).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return nova
+
+
+def _abrir(caminho: Path, modo: str) -> IO[str]:
+    if caminho.suffix == ".gz":
+        return gzip.open(caminho, modo + "t", encoding="utf-8")
+    return caminho.open(modo, encoding="utf-8")
+
+
+def ler_gravacao(caminho: Path | str) -> Iterator[Captura]:
+    with _abrir(Path(caminho), "r") as arquivo:
+        for linha in arquivo:
+            if linha.strip():
+                registro = json.loads(linha)
+                yield datetime.fromisoformat(registro["capturado_em"]), registro["resposta"]
+
+
+def anexar_captura(arquivo: IO[str], capturado_em: datetime, resposta: dict[str, Any]) -> None:
+    registro = {"capturado_em": capturado_em.isoformat(), "resposta": resposta}
+    arquivo.write(json.dumps(registro, ensure_ascii=False) + "\n")
+
+
+def abrir_para_gravar(caminho: Path | str) -> IO[str]:
+    caminho = Path(caminho)
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    return _abrir(caminho, "w")
