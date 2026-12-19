@@ -7,13 +7,14 @@ Lakehouse de streaming feito com ferramentas open source. Ele recebe a posição
 1. Um produtor consulta a API a cada 30 segundos e publica um evento por veículo no **Redpanda** (compatível com Kafka).
 2. Um consumidor grava os eventos como chegaram na camada **bronze**, em micro-lotes numa tabela **Apache Iceberg**.
 3. Um job de **Spark Structured Streaming** lê o mesmo tópico e monta a camada **silver**. Ele remove duplicatas, separa as posições com problema e cruza cada posição com o **GTFS** da SPTrans (nome da linha, viagem e trajeto oficial).
+4. Modelos **dbt** executados no **Trino** montam a camada **gold**: velocidade por linha e por região, intervalo entre ônibus comparado ao planejado e saúde dos dados.
 
-As tabelas ficam num object storage S3 (**RustFS**) e são registradas num **catálogo Iceberg REST**, que o Python e o Spark compartilham.
+As tabelas ficam num object storage S3 (**RustFS**) e são registradas num **catálogo Iceberg REST**, que Python, Spark e Trino compartilham.
 
 O objetivo final é responder, quase em tempo real, perguntas como:
 
-- Qual a velocidade média dos ônibus em cada corredor, por faixa de horário?
-- Quais linhas acumulam mais atraso no pico?
+- Qual a velocidade média de cada linha, hora a hora? Em que regiões da cidade o trânsito trava?
+- Os ônibus passam no intervalo que a SPTrans programou?
 - Onde os ônibus andam em comboio (vários da mesma linha colados) e onde há buracos de horário?
 
 ## Etapas do projeto
@@ -24,7 +25,7 @@ O projeto é construído em etapas, e cada uma vira um pull request.
 |---|---|---|
 | 1. Ingestão | Produtor da API, Redpanda, camada **bronze** em Iceberg, CI ponta a ponta | ✅ pronta |
 | 2. Silver em streaming | Spark Structured Streaming: deduplicação com marca d'água, regras de qualidade com quarentena, enriquecimento com o GTFS (linhas, paradas, trajetos e frequências) | ✅ pronta |
-| 3. Gold | dbt + Trino: velocidade por trecho, intervalo entre ônibus (*headway*) comparado ao planejado, atrasos; testes de qualidade | 🔜 |
+| 3. Gold | dbt + Trino: velocidade por linha e por região, intervalo entre ônibus (*headway*) comparado ao planejado, comboios e buracos, qualidade dos dados; testes unitários e de dados | ✅ pronta |
 | 4. Orquestração | Dagster: GTFS diário, compactação e expiração de snapshots do Iceberg, dbt | 🔜 |
 | 5. Painel e consulta | Mapa ao vivo e perguntas em linguagem natural sobre a camada gold | 🔜 |
 
@@ -57,14 +58,25 @@ flowchart LR
     S --> RJ
     GTFS --> G --> D
     D -. "join por letreiro + sentido" .-> S
+    subgraph gold["Gold: dbt + Trino"]
+        GV[("velocidade_linha_hora<br/>velocidade_grade_hora")]
+        GH[("headway_linha_hora")]
+        GQ[("qualidade_hora")]
+    end
+    SV --> GV
+    SV --> GH
+    D --> GH
+    SV --> GQ
+    RJ --> GQ
 ```
 
 | Peça | Ferramenta | Papel |
 |---|---|---|
 | Mensageria | [Redpanda](https://redpanda.com) 26.3 + Console | Broker compatível com Kafka, sem ZooKeeper nem JVM |
+| Consulta e transformação | [Trino](https://trino.io) 484 + [dbt](https://www.getdbt.com) 1.12 (`dbt-trino`) | Camada gold em SQL, com modelo incremental por `MERGE`, testes unitários e testes de dados |
 | Processamento em streaming | [Apache Spark](https://spark.apache.org) 4.1 (Structured Streaming) | Camada silver: marca d'água, `dropDuplicatesWithinWatermark`, `foreachBatch` idempotente |
 | Formato de tabela | [Apache Iceberg](https://iceberg.apache.org) 1.12 | Tabelas com snapshots, particionamento oculto e metadados consultáveis |
-| Catálogo | [Iceberg REST catalog](https://github.com/apache/iceberg/tree/main/docker/iceberg-rest-fixture) 1.10 | Implementação de referência da especificação REST. pyiceberg e Spark enxergam as mesmas tabelas |
+| Catálogo | [Iceberg REST catalog](https://github.com/apache/iceberg/tree/main/docker/iceberg-rest-fixture) 1.10 | Implementação de referência da especificação REST. pyiceberg, Spark e Trino enxergam as mesmas tabelas |
 | Armazenamento | [RustFS](https://github.com/rustfs/rustfs) 1.0.7 | Object storage compatível com S3 |
 | Ingestão | Python: `httpx`, `confluent-kafka`, `pyiceberg`, `pyarrow` | Cliente da API, produtor idempotente, bronze e carga do GTFS |
 | Qualidade | pytest, ruff, GitHub Actions | Testes sem internet (Spark incluído) e teste ponta a ponta com Docker a cada push |
@@ -109,6 +121,7 @@ docker compose up -d --build
 | Endereço | O que é |
 |---|---|
 | http://localhost:8080 | Redpanda Console: tópico, partições e mensagens chegando |
+| http://localhost:8088/ui | Trino: consultas em execução e histórico |
 | http://localhost:4040 | Spark UI. A aba *Structured Streaming* mostra a vazão, a duração dos lotes e a marca d'água |
 | http://localhost:9001 | Console do RustFS: arquivos Parquet e metadados do Iceberg no bucket `lakehouse` |
 | http://localhost:8181/v1/namespaces | Catálogo Iceberg REST |
@@ -132,6 +145,22 @@ docker compose exec bronze onibus resumo --tabela silver.linhas
           com_gtfs: 147511
 ```
 *(números ilustrativos)*
+
+A camada gold é montada sob demanda. O agendamento entra com o Dagster, na etapa 4.
+
+```bash
+docker compose run --rm dbt build              # testes unitários, modelos e testes de dados
+docker compose run --rm dbt source freshness   # a silver está recebendo dados?
+docker compose exec trino trino --catalog lakehouse --schema gold
+```
+```sql
+-- As 10 linhas mais lentas no pico da tarde
+SELECT letreiro, nome_linha, velocidade_media_kmh, pct_parado
+FROM velocidade_linha_hora
+WHERE hora BETWEEN 17 AND 19 AND deslocamentos >= 50
+ORDER BY velocidade_media_kmh
+LIMIT 10;
+```
 
 ### Sem token: a gravação de exemplo
 
@@ -166,6 +195,14 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 - **Exatamente uma vez na silver.** O `foreachBatch` grava as duas tabelas, e cada snapshot do Iceberg leva nas propriedades o id da consulta e o número do lote. Se o Spark cair e reprocessar um lote que já tinha sido gravado, o lote é pulado. A conferência é feita na tabela de metadados `.snapshots`.
 - **GTFS como tabela, relido a cada lote.** O cruzamento é um *broadcast join* com `silver.linhas`. Como o catálogo do Spark roda sem cache, uma nova carga do GTFS vale a partir do lote seguinte, sem reiniciar o streaming. Posição de linha que não está no GTFS não é rejeitada: fica com `linha_no_gtfs = false`.
 - **GTFS só é regravado quando muda.** A carga guarda o sha256 do arquivo nas propriedades de `silver.linhas` e compara antes de regravar.
+
+### Gold
+
+- **Velocidade a partir do GPS.** `int_deslocamentos` liga cada posição à anterior do mesmo ônibus na mesma viagem e calcula distância (`great_circle_distance`) e velocidade. Intervalos com menos de 10 s amplificam o erro do GPS, e intervalos com mais de 5 min escondem o trajeto real: os dois ficam de fora. Acima de 100 km/h é salto de GPS, marcado como implausível.
+- **Modelo incremental por `MERGE`.** `int_deslocamentos` é a tabela que mais cresce. A cada execução, só as posições novas são processadas, com 30 minutos de folga para que cada ônibus tenha a posição anterior, e mescladas pela chave (veículo + horário).
+- **Regularidade, não atraso.** O GTFS da SPTrans é baseado em frequência ("um ônibus a cada 10 min"), sem horário fixo de partida. Por isso a métrica certa é o intervalo entre ônibus (*headway*): ele é medido onde cada ônibus passa pelo **ponto de controle** (o ponto do traçado oficial na metade do trajeto) e comparado ao intervalo planejado em `frequencies.txt`. Intervalo menor que 1/4 do planejado é **comboio**, maior que o dobro é **buraco**.
+- **Velocidade por região.** Uma grade de 0,01° (cerca de 1 km) mostra onde o trânsito trava, independentemente da linha. Ela é a base para o mapa da etapa 5.
+- **Testes em três níveis.** Os **testes unitários do dbt** verificam a lógica com dados fixos: 150 m em 30 s têm de dar 18 km/h, e uma sequência de passagens tem de dar o intervalo e os comboios esperados. Os **testes de dados** verificam chaves únicas, valores aceitos e limites de velocidade nos dados reais. O **`source freshness`** avisa se a silver parou de receber dados.
 
 ## Tabelas
 
@@ -208,17 +245,28 @@ Uma linha por veículo e horário de posição, já validada. Partição: dia de
 | `silver.trajetos` | Pontos de cada trajeto em ordem, com a distância acumulada em metros | 1.142.716 |
 | `silver.frequencias` | Intervalo planejado entre ônibus por viagem e faixa de horário | 40.237 |
 
+### Gold (schema `gold`)
+
+| Tabela | Grão | Principais colunas |
+|---|---|---|
+| `velocidade_linha_hora` | linha + sentido + data + hora | `velocidade_media_kmh` (distância total / tempo total), `velocidade_mediana_kmh`, `pct_parado` (< 5 km/h), `veiculos`, `km_percorridos` |
+| `velocidade_grade_hora` | célula de 0,01° + data + hora | `velocidade_media_kmh`, `pct_parado`, `linhas`, `veiculos` |
+| `headway_linha_hora` | linha + sentido + data + hora | `headway_medio_min`, `headway_planejado_min`, `coeficiente_variacao`, `comboios`, `buracos` |
+| `qualidade_hora` | data + hora de captura | `posicoes_validas`, `posicoes_rejeitadas`, `pct_rejeitadas`, `pct_com_gtfs`, `defasagem_mediana_s`, contagem por motivo |
+
+Os modelos intermediários (schema `intermediario`) também podem ser consultados: `int_deslocamentos`, `int_pontos_controle` e `int_passagens`.
+
 ## Testes
 
 ```bash
-pip install -e ".[dev,spark]"
+pip install -e ".[dev,spark,dbt]"
 pytest          # sem internet e sem Docker: Kafka em memória, catálogo Iceberg em SQLite e Spark local
 ruff check . && ruff format --check .
 ```
 
-Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
+O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
 
-No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. Ele só passa se as quatro condições abaixo forem atendidas:
+No CI, um job sobe a stack inteira com `docker compose`, reproduz a gravação de exemplo e roda o `dbt build` duas vezes (a segunda pelo caminho incremental), o `dbt source freshness` e consultas na gold pelo Trino. Ele só passa se, além disso, as quatro condições abaixo forem atendidas:
 
 - a `bronze.posicoes` recebe pelo menos dois lotes;
 - o GTFS completo é carregado;
@@ -239,7 +287,8 @@ src/onibus/
   resumo.py        números de qualquer tabela, para conferência
   cli.py           comandos: produtor, bronze, gtfs, gravar, resumo
 dados/exemplo/     gravação sintética sobre trajetos reais
-docker/            imagens da aplicação (Python) e do Spark
+dbt/               projeto dbt da camada gold (staging, intermediario, gold, testes)
+docker/            imagens da aplicação (Python), do Spark e do dbt; catálogo do Trino
 scripts/           gerador da gravação e espera de tabelas no CI
 tests/             testes do pytest
 ```
