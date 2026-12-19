@@ -11,3 +11,5 @@ venv
 dados/gravacoes
 docs
 tests
+dbt/target
+dbt/logs
