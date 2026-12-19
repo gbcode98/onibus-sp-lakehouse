@@ -1,0 +1,78 @@
+models:
+  - name: velocidade_linha_hora
+    description: Velocidade operacional por linha, sentido e hora (horário de São Paulo).
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "letreiro || '|' || cast(sentido as varchar) || '|' || cast(data as varchar) || '|' || cast(hora as varchar)"
+    columns:
+      - name: velocidade_media_kmh
+        description: Distância total / tempo total dos deslocamentos plausíveis.
+        data_tests: [not_null]
+      - name: velocidade_mediana_kmh
+        description: Mediana das velocidades de cada deslocamento.
+      - name: pct_parado
+        description: Porcentagem dos deslocamentos abaixo de 5 km/h.
+
+  - name: velocidade_grade_hora
+    description: Velocidade por célula de 0,01° (cerca de 1 km) e hora, para mapas de lentidão.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "cast(latitude_celula as varchar) || '|' || cast(longitude_celula as varchar) || '|' || cast(data as varchar) || '|' || cast(hora as varchar)"
+
+  - name: headway_linha_hora
+    description: >
+      Intervalo entre ônibus observado no ponto de controle de cada trajeto, comparado ao
+      intervalo planejado no GTFS (frequencies.txt).
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "letreiro || '|' || cast(sentido as varchar) || '|' || cast(data as varchar) || '|' || cast(hora as varchar)"
+    columns:
+      - name: coeficiente_variacao
+        description: Desvio padrão / média dos intervalos. Perto de 0 = ônibus bem espaçados.
+      - name: comboios
+        description: Intervalos menores que 1/4 do planejado (ônibus colados).
+      - name: buracos
+        description: Intervalos maiores que o dobro do planejado.
+
+  - name: qualidade_hora
+    description: Posições válidas e rejeitadas por hora de captura, com o motivo das recusas.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "cast(data as varchar) || '|' || cast(hora as varchar)"
+
+unit_tests:
+  - name: headway_comparado_ao_planejado
+    description: >
+      Passagens às 9:00, 9:10, 9:12 e 9:30 (horário de SP) com 10 min planejados:
+      intervalos de 10, 2 e 18 min. O de 2 min é comboio; nenhum passa do dobro.
+    model: headway_linha_hora
+    given:
+      - input: ref('int_passagens')
+        rows:
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:00:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:10:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:12:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:30:00 UTC"}
+      - input: ref('stg_frequencias')
+        rows:
+          - {trip_id: "8000-10-0", hora: 9, intervalo_s: 600}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "8000-10-0", nome_linha: "Term. Lapa - Pça. Ramos De Azevedo"}
+    expect:
+      rows:
+        - letreiro: "8000-10"
+          sentido: 1
+          nome_linha: "Term. Lapa - Pça. Ramos De Azevedo"
+          data: "2026-12-19"
+          hora: 9
+          intervalos: 3
+          headway_medio_min: 10.0
+          headway_planejado_min: 10.0
+          coeficiente_variacao: 0.8
+          comboios: 1
+          buracos: 0

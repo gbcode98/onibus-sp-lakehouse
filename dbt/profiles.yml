@@ -1,0 +1,13 @@
+onibus_sp:
+  target: local
+  outputs:
+    local:
+      type: trino
+      method: none
+      user: dbt
+      http_scheme: http
+      host: "{{ env_var('TRINO_HOST', 'localhost') }}"
+      port: "{{ env_var('TRINO_PORT', '8088') | int }}"
+      database: lakehouse
+      schema: gold
+      threads: 4

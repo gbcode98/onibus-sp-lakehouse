@@ -1,0 +1,21 @@
+sources:
+  - name: silver
+    description: Camada silver, gravada pelo Spark (posições) e pelo `onibus gtfs` (GTFS).
+    database: lakehouse
+    schema: silver
+    tables:
+      - name: posicoes
+        description: Posições válidas, sem duplicatas e cruzadas com o GTFS.
+        config:
+          loaded_at_field: processado_em
+          freshness:
+            warn_after: {count: 10, period: minute}
+            error_after: {count: 60, period: minute}
+      - name: posicoes_rejeitadas
+        description: Posições recusadas pelas regras de qualidade, com o motivo.
+      - name: linhas
+        description: Uma linha por letreiro e sentido (GTFS trips + routes).
+      - name: trajetos
+        description: Pontos de cada trajeto (GTFS shapes).
+      - name: frequencias
+        description: Intervalo planejado entre ônibus por viagem e faixa de horário (GTFS frequencies).
