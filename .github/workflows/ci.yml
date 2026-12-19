@@ -24,16 +24,20 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: pip install -e ".[dev]"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: pip install -e ".[dev,spark]"
       - run: ruff check .
       - run: ruff format --check .
-      - run: pytest
+      - run: pytest -rs
 
   e2e:
-    name: Streaming completo (Docker + Redpanda + Iceberg)
+    name: Streaming completo (Docker + Redpanda + Spark + Iceberg)
     needs: testes
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - name: Configurar ambiente
@@ -43,25 +47,22 @@ jobs:
           sed -i 's/^FONTE=.*/FONTE=gravacao/' .env
           sed -i 's/^INTERVALO_SEGUNDOS=.*/INTERVALO_SEGUNDOS=5/' .env
           sed -i 's/^LOTE_MAX_SEGUNDOS=.*/LOTE_MAX_SEGUNDOS=10/' .env
+          sed -i 's/^SILVER_INTERVALO_SEGUNDOS=.*/SILVER_INTERVALO_SEGUNDOS=10/' .env
       - name: Subir a stack
         run: docker compose up -d --build
       - name: Esperar a camada bronze receber pelo menos dois lotes
+        run: python3 scripts/esperar_tabela.py bronze.posicoes "registros > 0 and snapshots >= 2"
+      - name: Esperar o GTFS e a camada silver
         run: |
-          for tentativa in $(seq 1 40); do
-            if saida=$(docker compose exec -T bronze onibus resumo --json 2>/dev/null); then
-              echo "$saida"
-              if echo "$saida" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d['registros'] > 0 and d['snapshots'] >= 2 else 1)"; then
-                exit 0
-              fi
-            fi
-            sleep 5
-          done
-          echo "A tabela bronze.posicoes não recebeu dados a tempo" >&2
-          exit 1
+          # GTFS completo, posições válidas cruzadas com o GTFS e a falha de GPS da gravação rejeitada.
+          python3 scripts/esperar_tabela.py silver.linhas "registros > 1000"
+          python3 scripts/esperar_tabela.py silver.posicoes "registros > 0 and com_gtfs > 0"
+          python3 scripts/esperar_tabela.py silver.posicoes_rejeitadas \
+            "motivos.get('coordenada_fora_da_regiao', 0) > 0"
       - name: Tópico no Redpanda
         run: docker compose exec -T redpanda rpk topic describe onibus.posicoes
       - name: Logs em caso de falha
         if: failure()
         run: |
           docker compose ps -a
-          docker compose logs --tail=200
+          docker compose logs --tail=300

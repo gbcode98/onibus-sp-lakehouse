@@ -205,24 +205,3 @@ class GravadorBronze:
             invalidas,
             self.linhas_gravadas,
         )
-
-
-def resumo(tabela: Table) -> dict[str, Any]:
-    """Números da tabela bronze, para conferência manual e no CI."""
-    import pyarrow.compute as pc
-
-    dados = tabela.scan(selected_fields=("capturado_em", "prefixo", "codigo_linha")).to_arrow()
-    vazia = dados.num_rows == 0
-
-    def _extremo(funcao: Callable[[Any], Any]) -> str | None:
-        return None if vazia else funcao(dados["capturado_em"]).as_py().isoformat()
-
-    return {
-        "tabela": TABELA,
-        "registros": dados.num_rows,
-        "veiculos": 0 if vazia else pc.count_distinct(dados["prefixo"]).as_py(),
-        "linhas_de_onibus": 0 if vazia else pc.count_distinct(dados["codigo_linha"]).as_py(),
-        "primeira_captura": _extremo(pc.min),
-        "ultima_captura": _extremo(pc.max),
-        "snapshots": len(tabela.snapshots()),
-    }

@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import logging
-import time
-from collections.abc import Callable
-from typing import Any
 
 from pyiceberg.catalog import Catalog, load_catalog
 
@@ -53,29 +50,3 @@ def garantir_bucket() -> None:
     if s3.get_file_info(bucket).type == fs.FileType.NotFound:
         s3.create_dir(bucket)
         log.info("Bucket %s criado", bucket)
-
-
-def com_retentativas[T](
-    funcao: Callable[[], T],
-    descricao: str,
-    *,
-    tentativas: int = 30,
-    espera: float = 2.0,
-    dormir: Callable[[float], Any] = time.sleep,
-) -> T:
-    """Repete ``funcao`` enquanto os serviços sobem (RustFS, catálogo, Redpanda)."""
-    for tentativa in range(1, tentativas + 1):
-        try:
-            return funcao()
-        except Exception as erro:
-            if tentativa == tentativas:
-                raise
-            log.info(
-                "%s ainda indisponível (%s); tentativa %d/%d",
-                descricao,
-                erro,
-                tentativa,
-                tentativas,
-            )
-            dormir(espera)
-    raise AssertionError("inalcançável")

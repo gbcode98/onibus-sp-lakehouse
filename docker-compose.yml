@@ -156,7 +156,50 @@ services:
       iceberg-rest:
         condition: service_started
 
+  gtfs:
+    # Carga do GTFS (linhas, paradas, trajetos, frequências). Roda uma vez na subida;
+    # só regrava se o arquivo mudou. O agendamento diário entra com o Dagster (etapa 4).
+    <<: *app
+    command: ["onibus", "gtfs"]
+    environment:
+      <<: *s3-env
+      ICEBERG_REST_URI: http://iceberg-rest:8181
+      GTFS_URL: ${GTFS_URL:-}
+    restart: on-failure:3
+    depends_on:
+      rustfs:
+        condition: service_healthy
+      iceberg-rest:
+        condition: service_started
+
+  silver:
+    # Spark Structured Streaming: Redpanda -> silver.posicoes e silver.posicoes_rejeitadas.
+    build:
+      context: .
+      dockerfile: docker/spark.Dockerfile
+    image: onibus-sp-lakehouse/spark:local
+    environment:
+      <<: *s3-env
+      AWS_REGION: us-east-1
+      KAFKA_BROKERS: redpanda:9092
+      ICEBERG_REST_URI: http://iceberg-rest:8181
+      SILVER_INTERVALO_SEGUNDOS: ${SILVER_INTERVALO_SEGUNDOS:-30}
+      SILVER_ATRASO_MAXIMO: ${SILVER_ATRASO_MAXIMO:-10 minutes}
+    ports:
+      - "4040:4040" # Spark UI: aba Structured Streaming
+    volumes:
+      - spark-checkpoints:/checkpoints
+    restart: unless-stopped
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+      iceberg-rest:
+        condition: service_started
+
 volumes:
   rustfs-data:
   iceberg-catalogo:
   redpanda-data:
+  spark-checkpoints:
