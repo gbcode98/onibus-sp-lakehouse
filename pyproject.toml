@@ -16,6 +16,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Só para os testes da camada silver; o job roda na imagem oficial do Spark.
+spark = ["pyspark==4.1.4"]
 dev = [
     "pyiceberg[sql-sqlite]>=0.10",
     "pytest>=8",

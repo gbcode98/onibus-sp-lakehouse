@@ -1,0 +1,142 @@
+"""Transformações da camada silver. Precisam de Java; sem ele, os testes são pulados."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from conftest import GRAVACAO_EXEMPLO
+
+pytest.importorskip("pyspark")
+
+from pyspark.sql import DataFrame, SparkSession  # noqa: E402
+
+from onibus import silver  # noqa: E402
+from onibus.fontes import FonteGravacao  # noqa: E402
+from onibus.produtor import Produtor  # noqa: E402
+
+AGORA = datetime(2026, 12, 20, 15, 0, tzinfo=UTC)
+ESQUEMA_KAFKA = "key binary, value binary, partition int, offset long, timestamp timestamp"
+
+
+@pytest.fixture(scope="module")
+def spark():
+    try:
+        sessao = (
+            SparkSession.builder.master("local[1]")
+            .config("spark.sql.session.timeZone", "UTC")
+            .config("spark.sql.shuffle.partitions", "2")
+            .config("spark.ui.enabled", "false")
+            .getOrCreate()
+        )
+    except Exception as erro:  # Java ausente ou incompatível
+        pytest.skip(f"Spark indisponível: {erro}")
+    yield sessao
+    sessao.stop()
+
+
+def _kafka(spark: SparkSession, valores: list[bytes], timestamp: datetime = AGORA) -> DataFrame:
+    linhas = [(None, valor, 0, offset, timestamp) for offset, valor in enumerate(valores)]
+    return spark.createDataFrame(linhas, ESQUEMA_KAFKA)
+
+
+def _evento(**campos) -> bytes:
+    evento = {
+        "capturado_em": AGORA.isoformat(),
+        "hora_referencia": "12:00",
+        "letreiro": "8000-10",
+        "codigo_linha": 90001,
+        "sentido": 1,
+        "destino": "PÇA. RAMOS DE AZEVEDO",
+        "origem": "TERM. LAPA",
+        "prefixo": "90101",
+        "acessivel": True,
+        "posicao_em": (AGORA - timedelta(seconds=20)).isoformat(),
+        "latitude": -23.52,
+        "longitude": -46.70,
+    }
+    evento.update(campos)
+    return json.dumps(evento).encode()
+
+
+def _linhas(spark: SparkSession) -> DataFrame:
+    return spark.createDataFrame(
+        [("8000-10", 1, "8000-10-0", "Term. Lapa - Pça. Ramos De Azevedo", "onibus", "70236")],
+        silver.ESQUEMA_LINHAS,
+    )
+
+
+def test_interpretar_tipa_os_campos(spark):
+    [linha] = silver.interpretar(_kafka(spark, [_evento()])).collect()
+
+    assert linha.json_valido is True
+    assert linha.prefixo == "90101"
+    assert (linha.sentido, linha.codigo_linha) == (1, 90001)
+    assert linha.chave_dedup == "90101|2026-12-20T14:59:40"
+
+
+def test_json_invalido_nao_vira_duplicata_de_outro(spark):
+    df = silver.interpretar(_kafka(spark, [b"{quebrado", b"[1, 2]", _evento(), _evento()]))
+    linhas = silver.deduplicar(df, "10 minutes").collect()
+
+    validos = [linha for linha in linhas if linha.json_valido]
+    invalidos = [linha for linha in linhas if not linha.json_valido]
+    assert len(validos) == 1  # a mesma posição duas vezes vira uma
+    assert sorted(linha.chave_dedup for linha in invalidos) == ["kafka|0|0", "kafka|0|1"]
+
+
+@pytest.mark.parametrize(
+    ("campos", "motivo"),
+    [
+        ({}, None),
+        ({"prefixo": None}, "sem_prefixo"),
+        ({"posicao_em": "ontem"}, "sem_horario_da_posicao"),
+        ({"latitude": 0.0, "longitude": 0.0}, "coordenada_fora_da_regiao"),
+        ({"longitude": None}, "coordenada_fora_da_regiao"),
+        ({"posicao_em": (AGORA + timedelta(minutes=5)).isoformat()}, "posicao_no_futuro"),
+        ({"posicao_em": (AGORA - timedelta(hours=3)).isoformat()}, "posicao_desatualizada"),
+    ],
+)
+def test_classificar(spark, campos, motivo):
+    df = silver.classificar(silver.interpretar(_kafka(spark, [_evento(**campos)])))
+    assert df.first().motivo == motivo
+
+
+def test_json_invalido_e_classificado(spark):
+    df = silver.classificar(silver.interpretar(_kafka(spark, [b"nao e json"])))
+    assert df.first().motivo == "json_invalido"
+
+
+def test_enriquecer_com_o_gtfs(spark):
+    eventos = [_evento(), _evento(prefixo="2", sentido=2), _evento(prefixo="3", letreiro="XXXX")]
+    df = silver.classificar(silver.interpretar(_kafka(spark, eventos)))
+    linhas = {
+        linha.prefixo: linha
+        for linha in silver.para_silver(silver.enriquecer(df, _linhas(spark)), lote=7).collect()
+    }
+
+    assert linhas["90101"].nome_linha == "Term. Lapa - Pça. Ramos De Azevedo"
+    assert (linhas["90101"].trip_id, linhas["90101"].shape_id) == ("8000-10-0", "70236")
+    assert linhas["90101"].linha_no_gtfs is True
+    assert linhas["90101"].defasagem_s == 20.0
+    assert linhas["90101"].lote == 7
+    assert linhas["2"].linha_no_gtfs is False  # sentido 2 não está no recorte do GTFS
+    assert linhas["3"].linha_no_gtfs is False
+
+
+def test_gravacao_de_exemplo_inteira(spark, kafka):
+    """Seis capturas da gravação: 60 eventos novos, um deles com falha de GPS (0, 0)."""
+    produtor = Produtor(FonteGravacao(GRAVACAO_EXEMPLO, relogio=lambda: AGORA), kafka, "t")
+    for _ in range(6):
+        produtor.ciclo()
+    valores = [mensagem["valor"] for mensagem in kafka.enviadas]
+
+    df = silver.classificar(silver.deduplicar(silver.interpretar(_kafka(spark, valores)), "10 min"))
+    motivos = {linha.motivo: linha["count"] for linha in df.groupBy("motivo").count().collect()}
+    assert motivos == {None: 59, "coordenada_fora_da_regiao": 1}
+
+    validas = df.filter("motivo IS NULL")
+    enriquecidas = silver.enriquecer(validas, _linhas(spark)).filter("linha_no_gtfs").count()
+    # 8000-10 sentido 1: dois ônibus em todas as 6 capturas + um que só transmite em 3.
+    assert enriquecidas == 15
