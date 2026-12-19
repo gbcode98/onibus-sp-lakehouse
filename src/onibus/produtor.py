@@ -1,0 +1,100 @@
+"""Produtor: captura as posições e publica um evento por veículo no Redpanda (Kafka).
+
+A chave da mensagem é o prefixo do veículo. Assim, todas as posições de um mesmo ônibus
+caem na mesma partição e chegam em ordem.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Callable
+from typing import Any, Protocol
+
+from onibus.fontes import Fonte
+from onibus.sptrans import achatar
+
+log = logging.getLogger(__name__)
+
+
+class ProdutorKafka(Protocol):
+    def produce(
+        self, topic: str, value: bytes, key: bytes, timestamp: int, on_delivery: Any
+    ) -> None: ...
+    def poll(self, timeout: float) -> int: ...
+    def flush(self, timeout: float) -> int: ...
+
+
+class Produtor:
+    """Um ciclo = uma captura da fonte, publicada no tópico.
+
+    A API devolve a *última* posição de cada veículo; quem não transmitiu desde a consulta
+    anterior volta repetido. Com ``deduplicar`` ligado, só sai evento quando o horário da
+    posição (``posicao_em``) muda.
+    """
+
+    def __init__(
+        self, fonte: Fonte, kafka: ProdutorKafka, topico: str, *, deduplicar: bool = True
+    ) -> None:
+        self._fonte = fonte
+        self._kafka = kafka
+        self._topico = topico
+        self._deduplicar = deduplicar
+        self._ultima_posicao: dict[str, str | None] = {}
+        self.falhas_entrega = 0
+
+    def _ao_entregar(self, erro: Any, _mensagem: Any) -> None:
+        if erro is not None:
+            self.falhas_entrega += 1
+            log.error("Falha ao entregar mensagem: %s", erro)
+
+    def ciclo(self) -> int:
+        capturado_em, resposta = self._fonte.capturar()
+        eventos = achatar(resposta, capturado_em)
+        timestamp_ms = int(capturado_em.timestamp() * 1000)
+        enviados = 0
+        for evento in eventos:
+            prefixo = evento["prefixo"]
+            if prefixo is None:
+                continue
+            if self._deduplicar and self._ultima_posicao.get(prefixo) == evento["posicao_em"]:
+                continue
+            self._ultima_posicao[prefixo] = evento["posicao_em"]
+            self._kafka.produce(
+                self._topico,
+                value=json.dumps(evento, ensure_ascii=False).encode(),
+                key=prefixo.encode(),
+                timestamp=timestamp_ms,
+                on_delivery=self._ao_entregar,
+            )
+            self._kafka.poll(0)
+            enviados += 1
+        pendentes = self._kafka.flush(30)
+        if pendentes:
+            log.warning("%d mensagens ainda na fila após o flush", pendentes)
+        log.info(
+            "Captura %s: %d veículos, %d eventos novos publicados",
+            capturado_em.isoformat(timespec="seconds"),
+            len(eventos),
+            enviados,
+        )
+        return enviados
+
+
+def rodar(
+    produtor: Produtor,
+    intervalo_segundos: float,
+    parar: Callable[[], bool],
+    dormir: Callable[[float], None] = time.sleep,
+) -> None:
+    """Roda ciclos a cada ``intervalo_segundos``. Uma falha na captura não derruba o produtor."""
+    while not parar():
+        inicio = time.monotonic()
+        try:
+            produtor.ciclo()
+        except Exception:
+            log.exception("Falha no ciclo de captura; tento de novo no próximo intervalo")
+        restante = intervalo_segundos - (time.monotonic() - inicio)
+        if restante > 0 and not parar():
+            dormir(restante)
