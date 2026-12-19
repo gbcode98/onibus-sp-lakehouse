@@ -8,6 +8,7 @@ Lakehouse de streaming feito com ferramentas open source. Ele recebe a posição
 2. Um consumidor grava os eventos como chegaram na camada **bronze**, em micro-lotes numa tabela **Apache Iceberg**.
 3. Um job de **Spark Structured Streaming** lê o mesmo tópico e monta a camada **silver**. Ele remove duplicatas, separa as posições com problema e cruza cada posição com o **GTFS** da SPTrans (nome da linha, viagem e trajeto oficial).
 4. Modelos **dbt** executados no **Trino** montam a camada **gold**: velocidade por linha e por região, intervalo entre ônibus comparado ao planejado e saúde dos dados.
+5. O **Dagster** orquestra o que não é streaming: carrega o GTFS todo dia, atualiza a gold a cada 15 minutos, avisa quando o streaming para e faz a manutenção diária das tabelas Iceberg.
 
 As tabelas ficam num object storage S3 (**RustFS**) e são registradas num **catálogo Iceberg REST**, que Python, Spark e Trino compartilham.
 
@@ -26,7 +27,7 @@ O projeto é construído em etapas, e cada uma vira um pull request.
 | 1. Ingestão | Produtor da API, Redpanda, camada **bronze** em Iceberg, CI ponta a ponta | ✅ pronta |
 | 2. Silver em streaming | Spark Structured Streaming: deduplicação com marca d'água, regras de qualidade com quarentena, enriquecimento com o GTFS (linhas, paradas, trajetos e frequências) | ✅ pronta |
 | 3. Gold | dbt + Trino: velocidade por linha e por região, intervalo entre ônibus (*headway*) comparado ao planejado, comboios e buracos, qualidade dos dados; testes unitários e de dados | ✅ pronta |
-| 4. Orquestração | Dagster: GTFS diário, compactação e expiração de snapshots do Iceberg, dbt | 🔜 |
+| 4. Orquestração | Dagster: linhagem de ponta a ponta, GTFS diário, dbt a cada 15 min, verificações de atualização do streaming, compactação e expiração de snapshots do Iceberg | ✅ pronta |
 | 5. Painel e consulta | Mapa ao vivo e perguntas em linguagem natural sobre a camada gold | 🔜 |
 
 ## Arquitetura
@@ -42,7 +43,11 @@ flowchart LR
     end
     C["Consumidor bronze<br/>Python, micro-lotes"]
     S["Spark Structured Streaming<br/>dedup + qualidade + GTFS"]
-    G["onibus gtfs<br/>Python"]
+    subgraph dg["Dagster"]
+        G["gtfs_sptrans<br/>diário, 4h"]
+        DB["dbt build<br/>a cada 15 min"]
+        M["manutenção Iceberg<br/>diária, 3h30"]
+    end
     subgraph lh["Lakehouse: Iceberg REST + RustFS (S3)"]
         B[("bronze.posicoes")]
         SV[("silver.posicoes")]
@@ -68,10 +73,13 @@ flowchart LR
     D --> GH
     SV --> GQ
     RJ --> GQ
+    DB -. "Trino" .-> gold
+    M -. "optimize · expire_snapshots<br/>remove_orphan_files" .-> lh
 ```
 
 | Peça | Ferramenta | Papel |
 |---|---|---|
+| Orquestração | [Dagster](https://dagster.io) 1.13 + `dagster-dbt` | Ativos com linhagem do Kafka à gold, agendas, sensor, verificações e manutenção. Histórico no Postgres |
 | Mensageria | [Redpanda](https://redpanda.com) 26.3 + Console | Broker compatível com Kafka, sem ZooKeeper nem JVM |
 | Consulta e transformação | [Trino](https://trino.io) 484 + [dbt](https://www.getdbt.com) 1.12 (`dbt-trino`) | Camada gold em SQL, com modelo incremental por `MERGE`, testes unitários e testes de dados |
 | Processamento em streaming | [Apache Spark](https://spark.apache.org) 4.1 (Structured Streaming) | Camada silver: marca d'água, `dropDuplicatesWithinWatermark`, `foreachBatch` idempotente |
@@ -120,6 +128,7 @@ docker compose up -d --build
 
 | Endereço | O que é |
 |---|---|
+| http://localhost:3000 | Dagster: linhagem dos ativos, execuções, agendas e verificações |
 | http://localhost:8080 | Redpanda Console: tópico, partições e mensagens chegando |
 | http://localhost:8088/ui | Trino: consultas em execução e histórico |
 | http://localhost:4040 | Spark UI. A aba *Structured Streaming* mostra a vazão, a duração dos lotes e a marca d'água |
@@ -146,11 +155,11 @@ docker compose exec bronze onibus resumo --tabela silver.linhas
 ```
 *(números ilustrativos)*
 
-A camada gold é montada sob demanda. O agendamento entra com o Dagster, na etapa 4.
+Na primeira subida, um sensor do Dagster carrega o GTFS sem esperar a agenda das 4h, e a gold é atualizada a cada 15 minutos. Para rodar um job na hora, use o botão *Materialize* na UI ou:
 
 ```bash
-docker compose run --rm dbt build              # testes unitários, modelos e testes de dados
-docker compose run --rm dbt source freshness   # a silver está recebendo dados?
+docker compose exec dagster-webserver dagster job execute -m onibus.orquestracao -j atualizar_gold
+docker compose run --rm dbt build              # dbt avulso, para desenvolver os modelos
 docker compose exec trino trino --catalog lakehouse --schema gold
 ```
 ```sql
@@ -203,6 +212,15 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 - **Regularidade, não atraso.** O GTFS da SPTrans é baseado em frequência ("um ônibus a cada 10 min"), sem horário fixo de partida. Por isso a métrica certa é o intervalo entre ônibus (*headway*): ele é medido onde cada ônibus passa pelo **ponto de controle** (o ponto do traçado oficial na metade do trajeto) e comparado ao intervalo planejado em `frequencies.txt`. Intervalo menor que 1/4 do planejado é **comboio**, maior que o dobro é **buraco**.
 - **Velocidade por região.** Uma grade de 0,01° (cerca de 1 km) mostra onde o trânsito trava, independentemente da linha. Ela é a base para o mapa da etapa 5.
 - **Testes em três níveis.** Os **testes unitários do dbt** verificam a lógica com dados fixos: 150 m em 30 s têm de dar 18 km/h, e uma sequência de passagens tem de dar o intervalo e os comboios esperados. Os **testes de dados** verificam chaves únicas, valores aceitos e limites de velocidade nos dados reais. O **`source freshness`** avisa se a silver parou de receber dados.
+
+### Orquestração
+
+- **Ativos, não tarefas.** Cada tabela é um ativo do Dagster, e o grafo vai do tópico do Redpanda até a gold. O tópico, a bronze e a silver de streaming entram como **ativos externos**: o Dagster não os executa (são serviços que rodam sem parar), mas mostra de onde vêm os dados. Cada modelo do dbt vira um ativo com a chave `[schema, tabela]`, e as fontes do dbt (`silver.posicoes`, `silver.linhas`...) se ligam sozinhas aos ativos de mesmo nome.
+- **Testes do dbt como verificações.** Cada teste de dados vira um *asset check* do Dagster, com o resultado no histórico do ativo. Duas verificações a mais, na bronze e na silver, falham se a última gravação tem mais de 10 minutos: é o alarme de que o streaming parou.
+- **Agendas no fuso de São Paulo.** GTFS às 4h, manutenção às 3h30 e gold a cada 15 minutos. Um **sensor** dispara a carga do GTFS uma única vez (`run_key`) quando `silver.linhas` ainda não existe, para a stack nova não ficar sem GTFS até a madrugada seguinte.
+- **Uma escrita por vez no Trino.** Os jobs de gold e de manutenção levam a tag `lakehouse/escrita=trino`, limitada a 1 na fila do Dagster (`QueuedRunCoordinator`). Assim a compactação nunca disputa a mesma tabela com um `MERGE` do dbt.
+- **Manutenção do Iceberg.** O streaming grava um arquivo pequeno por micro-lote, e cada `MERGE` cria arquivos de exclusão. Todo dia, nas tabelas que mais recebem escrita, o job roda pelo Trino `optimize` (junta arquivos pequenos e aplica as exclusões), `expire_snapshots` e `remove_orphan_files` com retenção de 3 dias, mais que o suficiente para o Spark reprocessar um lote. O número de arquivos antes e depois fica nos metadados da execução.
+- **Manifest do dbt no build da imagem.** O `dbt parse` roda no `docker build`. O Dagster lê o grafo do manifest pronto, sem compilar o projeto a cada subida.
 
 ## Tabelas
 
@@ -259,19 +277,20 @@ Os modelos intermediários (schema `intermediario`) também podem ser consultado
 ## Testes
 
 ```bash
-pip install -e ".[dev,spark,dbt]"
+pip install -e ".[dev,spark,dbt,dagster]"
 pytest          # sem internet e sem Docker: Kafka em memória, catálogo Iceberg em SQLite e Spark local
 ruff check . && ruff format --check .
 ```
 
-O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
+O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite e rodam o job de manutenção com um Trino falso. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
 
-No CI, um job sobe a stack inteira com `docker compose`, reproduz a gravação de exemplo e roda o `dbt build` duas vezes (a segunda pelo caminho incremental), o `dbt source freshness` e consultas na gold pelo Trino. Ele só passa se, além disso, as quatro condições abaixo forem atendidas:
+No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. Com as agendas desligadas, ele dispara os jobs do Dagster na ordem: carga do GTFS, gold duas vezes (a segunda pelo caminho incremental) e manutenção. Depois, consulta a gold pelo Trino. Ele só passa se, além disso, as condições abaixo forem atendidas:
 
 - a `bronze.posicoes` recebe pelo menos dois lotes;
-- o GTFS completo é carregado;
+- o GTFS completo é carregado pelo Dagster;
 - a `silver.posicoes` recebe posições cruzadas com o GTFS;
-- a falha de GPS da gravação aparece em `silver.posicoes_rejeitadas`.
+- a falha de GPS da gravação aparece em `silver.posicoes_rejeitadas`;
+- a compactação diminui o número de arquivos de `int_deslocamentos`.
 
 ## Estrutura
 
@@ -286,9 +305,10 @@ src/onibus/
   catalogo.py      catálogo REST e bucket S3 (pyiceberg)
   resumo.py        números de qualquer tabela, para conferência
   cli.py           comandos: produtor, bronze, gtfs, gravar, resumo
+  orquestracao/    Dagster: ativos, dbt, verificações, manutenção, agendas e sensor
 dados/exemplo/     gravação sintética sobre trajetos reais
 dbt/               projeto dbt da camada gold (staging, intermediario, gold, testes)
-docker/            imagens da aplicação (Python), do Spark e do dbt; catálogo do Trino
+docker/            imagens da aplicação (Python), do Spark, do dbt e do Dagster; catálogo do Trino
 scripts/           gerador da gravação e espera de tabelas no CI
 tests/             testes do pytest
 ```
