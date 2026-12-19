@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    name: Lint e testes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest
+
+  e2e:
+    name: Streaming completo (Docker + Redpanda + Iceberg)
+    needs: testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configurar ambiente
+        # Sem token no CI: reproduz a gravação sintética, com ciclos e lotes curtos.
+        run: |
+          cp .env.example .env
+          sed -i 's/^FONTE=.*/FONTE=gravacao/' .env
+          sed -i 's/^INTERVALO_SEGUNDOS=.*/INTERVALO_SEGUNDOS=5/' .env
+          sed -i 's/^LOTE_MAX_SEGUNDOS=.*/LOTE_MAX_SEGUNDOS=10/' .env
+      - name: Subir a stack
+        run: docker compose up -d --build
+      - name: Esperar a camada bronze receber pelo menos dois lotes
+        run: |
+          for tentativa in $(seq 1 40); do
+            if saida=$(docker compose exec -T bronze onibus resumo --json 2>/dev/null); then
+              echo "$saida"
+              if echo "$saida" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d['registros'] > 0 and d['snapshots'] >= 2 else 1)"; then
+                exit 0
+              fi
+            fi
+            sleep 5
+          done
+          echo "A tabela bronze.posicoes não recebeu dados a tempo" >&2
+          exit 1
+      - name: Tópico no Redpanda
+        run: docker compose exec -T redpanda rpk topic describe onibus.posicoes
+      - name: Logs em caso de falha
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail=200
