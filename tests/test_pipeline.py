@@ -12,10 +12,10 @@ from onibus.bronze import (
     GravadorBronze,
     garantir_tabela,
     mensagens_para_linhas,
-    resumo,
 )
 from onibus.fontes import FonteGravacao
 from onibus.produtor import Produtor, rodar
+from onibus.resumo import resumo
 
 AGORA = datetime(2026, 12, 20, 15, 0, tzinfo=UTC)
 

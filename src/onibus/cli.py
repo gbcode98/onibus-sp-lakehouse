@@ -1,4 +1,4 @@
-"""Linha de comando: ``onibus produtor | bronze | gravar | resumo``."""
+"""Linha de comando: ``onibus produtor | bronze | gtfs | gravar | resumo``."""
 
 from __future__ import annotations
 
@@ -62,8 +62,8 @@ def garantir_topico(brokers: str, topico: str, particoes: int) -> None:
 def cmd_produtor(args: argparse.Namespace) -> None:
     from confluent_kafka import Producer
 
-    from onibus.catalogo import com_retentativas
     from onibus.produtor import Produtor, rodar
+    from onibus.retentativas import com_retentativas
 
     brokers, topico = config.kafka_brokers(), config.topico()
     com_retentativas(
@@ -85,7 +85,8 @@ def cmd_bronze(_: argparse.Namespace) -> None:
     from confluent_kafka import Consumer
 
     from onibus.bronze import GravadorBronze, garantir_tabela
-    from onibus.catalogo import carregar_catalogo, com_retentativas, garantir_bucket
+    from onibus.catalogo import carregar_catalogo, garantir_bucket
+    from onibus.retentativas import com_retentativas
 
     com_retentativas(garantir_bucket, "RustFS")
     tabela = com_retentativas(lambda: garantir_tabela(carregar_catalogo()), "Catálogo Iceberg")
@@ -130,11 +131,25 @@ def cmd_gravar(args: argparse.Namespace) -> None:
     log.info("%d capturas em %s", capturas, args.saida)
 
 
-def cmd_resumo(args: argparse.Namespace) -> None:
-    from onibus.bronze import TABELA, resumo
-    from onibus.catalogo import carregar_catalogo
+def cmd_gtfs(args: argparse.Namespace) -> None:
+    """Baixa o GTFS e carrega linhas, paradas, trajetos e frequências na camada silver."""
+    from onibus import gtfs
+    from onibus.catalogo import carregar_catalogo, garantir_bucket
+    from onibus.retentativas import com_retentativas
 
-    dados = resumo(carregar_catalogo().load_table(TABELA))
+    com_retentativas(garantir_bucket, "RustFS")
+    catalogo = com_retentativas(carregar_catalogo, "Catálogo Iceberg")
+    conteudo = com_retentativas(
+        lambda: gtfs.baixar(args.url or gtfs.URL_PADRAO), "Download do GTFS", tentativas=5
+    )
+    gtfs.carregar(catalogo, conteudo, forcar=args.forcar)
+
+
+def cmd_resumo(args: argparse.Namespace) -> None:
+    from onibus.catalogo import carregar_catalogo
+    from onibus.resumo import resumo
+
+    dados = resumo(carregar_catalogo().load_table(args.tabela))
     if args.json:
         print(json.dumps(dados, ensure_ascii=False))
     else:
@@ -163,13 +178,19 @@ def main(argv: list[str] | None = None) -> None:
     bronze = sub.add_parser("bronze", help="grava o tópico na tabela Iceberg bronze.posicoes")
     bronze.set_defaults(funcao=cmd_bronze)
 
+    gtfs = sub.add_parser("gtfs", help="carrega o GTFS da SPTrans nas tabelas silver")
+    gtfs.add_argument("--url", default=config.texto("GTFS_URL", "") or None)
+    gtfs.add_argument("--forcar", action="store_true", help="regrava mesmo sem mudanças")
+    gtfs.set_defaults(funcao=cmd_gtfs)
+
     gravar = sub.add_parser("gravar", help="grava capturas reais da API num arquivo .jsonl(.gz)")
     gravar.add_argument("--minutos", type=float, default=10)
     gravar.add_argument("--intervalo", type=float, default=30)
     gravar.add_argument("--saida", type=Path, default=Path("dados/gravacoes/posicoes.jsonl.gz"))
     gravar.set_defaults(funcao=cmd_gravar)
 
-    resumo = sub.add_parser("resumo", help="mostra os números da tabela bronze")
+    resumo = sub.add_parser("resumo", help="mostra os números de uma tabela do lakehouse")
+    resumo.add_argument("--tabela", default="bronze.posicoes")
     resumo.add_argument("--json", action="store_true")
     resumo.set_defaults(funcao=cmd_resumo)
 
