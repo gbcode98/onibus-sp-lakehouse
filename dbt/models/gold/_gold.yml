@@ -50,6 +50,9 @@ unit_tests:
       Passagens às 9:00, 9:10, 9:12 e 9:30 (horário de SP) com 10 min planejados:
       intervalos de 10, 2 e 18 min. O de 2 min é comboio; nenhum passa do dobro.
     model: headway_linha_hora
+    overrides:
+      macros:
+        is_incremental: false
     given:
       - input: ref('int_passagens')
         rows:
@@ -76,3 +79,85 @@ unit_tests:
           coeficiente_variacao: 0.8
           comboios: 1
           buracos: 0
+
+  - name: headway_incremental_usa_a_passagem_anterior
+    description: >
+      Incremental. A janela começa às 13:00 UTC (10:00 em SP). A primeira passagem dela,
+      às 13:05, mede o intervalo a partir da passagem das 12:50, de antes da janela.
+    model: headway_linha_hora
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        # Em SQL: no primeiro build a tabela ainda não existe para o dbt ler os tipos.
+        format: sql
+        rows: |
+          select timestamp '2026-12-19 15:00:00 UTC' as inicio_hora
+      - input: ref('int_passagens')
+        rows:
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:50:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 13:05:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 13:20:00 UTC"}
+      - input: ref('stg_frequencias')
+        rows:
+          - {trip_id: "8000-10-0", hora: 10, intervalo_s: 900}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "8000-10-0", nome_linha: "Term. Lapa - Pça. Ramos De Azevedo"}
+    expect:
+      rows:
+        - {letreiro: "8000-10", hora: 10, inicio_hora: "2026-12-19 13:00:00 UTC", intervalos: 2, headway_medio_min: 15.0, comboios: 0, buracos: 0}
+
+  - name: velocidade_so_recalcula_a_janela
+    description: >
+      Incremental. A tabela vai até 15:00 UTC e a janela começa às 13:00 UTC: o
+      deslocamento das 12:59 fica de fora; os das 13:00 e 14:10 entram, cada um na sua hora.
+    model: velocidade_linha_hora
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        # Em SQL: no primeiro build a tabela ainda não existe para o dbt ler os tipos.
+        format: sql
+        rows: |
+          select timestamp '2026-12-19 15:00:00 UTC' as inicio_hora
+      - input: ref('int_deslocamentos')
+        rows:
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 12:59:30 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 13:00:30 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 14:10:00 UTC", intervalo_s: 30, distancia_m: 300, velocidade_kmh: 36, velocidade_plausivel: true}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "T", nome_linha: "Linha"}
+    expect:
+      rows:
+        - {letreiro: "L", hora: 10, inicio_hora: "2026-12-19 13:00:00 UTC", deslocamentos: 1, velocidade_media_kmh: 18.0}
+        - {letreiro: "L", hora: 11, inicio_hora: "2026-12-19 14:00:00 UTC", deslocamentos: 1, velocidade_media_kmh: 36.0}
+
+  - name: qualidade_so_recalcula_a_janela
+    description: >
+      Incremental. A janela começa às 13:00 UTC: a captura das 12:59 fica de fora. Hora com
+      só posições rejeitadas também aparece.
+    model: qualidade_hora
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        # Em SQL: no primeiro build a tabela ainda não existe para o dbt ler os tipos.
+        format: sql
+        rows: |
+          select timestamp '2026-12-19 15:00:00 UTC' as inicio_hora
+      - input: ref('stg_posicoes')
+        rows:
+          - {capturado_em: "2026-12-19 12:59:00 UTC", linha_no_gtfs: true, defasagem_s: 5}
+          - {capturado_em: "2026-12-19 13:10:00 UTC", linha_no_gtfs: true, defasagem_s: 10}
+      - input: ref('stg_rejeitadas')
+        rows:
+          - {motivo: "sem_prefixo", capturado_em: "2026-12-19 14:05:00 UTC"}
+    expect:
+      rows:
+        - {hora: 10, inicio_hora: "2026-12-19 13:00:00 UTC", posicoes_validas: 1, posicoes_rejeitadas: 0, sem_prefixo: 0}
+        - {hora: 11, inicio_hora: "2026-12-19 14:00:00 UTC", posicoes_validas: 0, posicoes_rejeitadas: 1, sem_prefixo: 1}

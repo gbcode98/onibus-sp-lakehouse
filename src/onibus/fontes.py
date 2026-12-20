@@ -44,6 +44,13 @@ class FonteGravacao:
 
     A cada volta, todos os horários são deslocados para que a primeira captura
     aconteça "agora". Assim o restante do pipeline enxerga dados recentes.
+
+    Uma volta nunca começa antes de a anterior terminar no tempo da gravação. Se as
+    capturas são pedidas mais depressa do que foram gravadas (``INTERVALO_SEGUNDOS``
+    menor), a reprodução fica acelerada e os horários andam à frente do relógio: sem
+    isso, a captura i de uma volta teria o mesmo horário da captura i+1 da anterior,
+    com outra coordenada, e a deduplicação por veículo + horário deixaria os ônibus
+    parados.
     """
 
     def __init__(self, caminho: Path | str, relogio: Callable[[], datetime] = agora) -> None:
@@ -53,10 +60,19 @@ class FonteGravacao:
         self._relogio = relogio
         self._indice = 0
         self._delta = timedelta(0)
+        primeira, ultima = self._capturas[0][0], self._capturas[-1][0]
+        passo = self._capturas[1][0] - primeira if len(self._capturas) > 1 else timedelta(0)
+        # Tempo de gravação que uma volta ocupa: da primeira captura até a vez da seguinte.
+        self._duracao_volta = ultima - primeira + passo
+        self._proxima_volta: datetime | None = None
 
     def capturar(self) -> Captura:
         if self._indice == 0:
-            self._delta = self._relogio() - self._capturas[0][0]
+            inicio = self._relogio()
+            if self._proxima_volta is not None:
+                inicio = max(inicio, self._proxima_volta)
+            self._delta = inicio - self._capturas[0][0]
+            self._proxima_volta = inicio + self._duracao_volta
         capturado_em, resposta = self._capturas[self._indice]
         self._indice = (self._indice + 1) % len(self._capturas)
         return capturado_em + self._delta, deslocar(resposta, self._delta)

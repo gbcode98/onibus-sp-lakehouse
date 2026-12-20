@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from onibus.fontes import Fonte
-from onibus.sptrans import achatar
+from onibus.sptrans import ErroAutenticacao, achatar
 
 log = logging.getLogger(__name__)
 
@@ -82,19 +82,33 @@ class Produtor:
         return enviados
 
 
+ESPERA_MAXIMA_S = 600
+
+
 def rodar(
     produtor: Produtor,
     intervalo_segundos: float,
     parar: Callable[[], bool],
     dormir: Callable[[float], None] = time.sleep,
 ) -> None:
-    """Roda ciclos a cada ``intervalo_segundos``. Uma falha na captura não derruba o produtor."""
+    """Roda ciclos a cada ``intervalo_segundos``. Uma falha na captura não derruba o produtor.
+
+    Token recusado não se resolve sozinho em 30 s: a espera dobra a cada recusa seguida, até
+    10 min, e o log traz só a mensagem, sem o traceback.
+    """
+    recusas = 0
     while not parar():
         inicio = time.monotonic()
+        espera = intervalo_segundos
         try:
             produtor.ciclo()
+            recusas = 0
+        except ErroAutenticacao as erro:
+            recusas += 1
+            espera = min(max(intervalo_segundos, 1) * 2**recusas, ESPERA_MAXIMA_S)
+            log.error("%s Nova tentativa em %.0f s.", erro, espera)
         except Exception:
             log.exception("Falha no ciclo de captura; tento de novo no próximo intervalo")
-        restante = intervalo_segundos - (time.monotonic() - inicio)
+        restante = espera - (time.monotonic() - inicio)
         if restante > 0 and not parar():
             dormir(restante)

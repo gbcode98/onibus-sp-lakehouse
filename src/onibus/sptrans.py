@@ -47,7 +47,10 @@ class ClienteOlhoVivo:
         resposta = self._http.post("/Login/Autenticar", params={"token": self._token})
         resposta.raise_for_status()
         if resposta.json() is not True:
-            raise ErroAutenticacao("A API Olho Vivo recusou o token.")
+            raise ErroAutenticacao(
+                "A API Olho Vivo recusou o token (SPTRANS_TOKEN). Confira o aplicativo em "
+                "https://www.sptrans.com.br/desenvolvedores/ ou use FONTE=gravacao."
+            )
         self._autenticado = True
         log.info("Autenticado na API Olho Vivo")
 

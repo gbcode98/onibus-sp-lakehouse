@@ -47,16 +47,22 @@ jobs:
       - uses: actions/checkout@v7
       - name: Configurar ambiente
         # Sem token no CI: reproduz a gravação sintética, com ciclos e lotes curtos.
-        # Agendas e sensores desligados: os jobs do Dagster são disparados pelos passos abaixo.
+        # Agendas e sensor do GTFS desligados: os jobs são disparados pelos passos abaixo. Os
+        # alertas ficam ligados e vão para um webhook de teste.
         run: |
           cp .env.example .env
           sed -i 's/^AUTOMACOES_ATIVAS=.*/AUTOMACOES_ATIVAS=false/' .env
+          sed -i 's|^ALERTA_WEBHOOK_URL=.*|ALERTA_WEBHOOK_URL=http://receptor-alertas:8000/|' .env
           sed -i 's/^FONTE=.*/FONTE=gravacao/' .env
           sed -i 's/^INTERVALO_SEGUNDOS=.*/INTERVALO_SEGUNDOS=5/' .env
           sed -i 's/^LOTE_MAX_SEGUNDOS=.*/LOTE_MAX_SEGUNDOS=10/' .env
           sed -i 's/^SILVER_INTERVALO_SEGUNDOS=.*/SILVER_INTERVALO_SEGUNDOS=10/' .env
       - name: Subir a stack
         run: docker compose up -d --build
+      - name: Webhook de teste para os alertas
+        run: |
+          docker run -d --name receptor-alertas --network onibus-sp-lakehouse_default \
+            -v "$PWD/scripts:/scripts:ro" python:3.12-slim python -u /scripts/receptor_alertas.py
       - name: Esperar a camada bronze receber pelo menos dois lotes
         run: python3 scripts/esperar_tabela.py bronze.posicoes "registros > 0 and snapshots >= 2"
       - name: Carga inicial do GTFS pelo sensor do Dagster
@@ -96,9 +102,16 @@ jobs:
             --execute "SELECT count(*) FROM lakehouse.gold.velocidade_linha_hora")
           echo "velocidade_linha_hora: $linhas linhas"
           test "$linhas" -gt 0
+          # Os ônibus da gravação andam ~150 m a cada 30 s: velocidade zero em tudo é erro.
+          andando=$(docker compose exec -T trino trino --output-format TSV \
+            --execute "SELECT count(*) FROM lakehouse.gold.velocidade_linha_hora
+                       WHERE velocidade_media_kmh > 0")
+          echo "linhas com velocidade > 0: $andando"
+          test "$andando" -gt 0
       - name: Gold incremental e manutenção do Iceberg juntas na fila
         # As duas levam a tag lakehouse/escrita=trino (limite 1): a fila tem de rodar uma depois
-        # da outra. A gold vai pelo MERGE do int_deslocamentos; a manutenção compacta o resultado.
+        # da outra. A gold vai pelo caminho incremental (DELETE da janela + INSERT); a manutenção
+        # compacta o resultado.
         run: |
           ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
           read -r gold2 manutencao <<< "$(ci lancar atualizar_gold manutencao_iceberg)"
@@ -107,16 +120,50 @@ jobs:
           ci verificacoes $gold2
           ci manutencao $manutencao
           docker compose logs dagster-daemon | grep "incremental model intermediario.int_deslocamentos" \
-            | grep "MERGE"
+            | grep "INSERT"
+      - name: Alerta de job com falha
+        run: |
+          ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
+          # Até aqui tudo passou: nenhum alerta pode ter sido enviado.
+          test -z "$(docker logs receptor-alertas 2>&1)"
+          falha=$(ci lancar carregar_gtfs \
+            --config '{"ops": {"gtfs_sptrans": {"config": {"url": "http://localhost:9/sem-gtfs.zip"}}}}')
+          ci esperar $falha --status FAILURE
+          for _ in $(seq 1 40); do
+            docker logs receptor-alertas 2>&1 | grep -q "o job carregar_gtfs falhou" && break
+            sleep 3
+          done
+          docker logs receptor-alertas 2>&1 | grep "o job carregar_gtfs falhou"
+          docker logs receptor-alertas 2>&1 | grep "$falha"
       - name: Daemon, sensor, agendas e UI do Dagster
         run: |
           ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
           # O sensor continuou rodando durante o teste todo, mas a carga inicial só aconteceu uma vez.
-          ci contar carregar_gtfs 1
+          ci contar carregar_gtfs 1 --tag dagster/sensor_name=gtfs_carga_inicial
           ci daemon
           docker compose exec -T dagster-webserver dagster schedule list -m onibus.orquestracao
           docker compose exec -T dagster-webserver dagster sensor list -m onibus.orquestracao
           curl -fsS http://localhost:3000/server_info
+      - name: Gold incremental igual à reconstrução do zero
+        # Para a entrada de dados, deixa a silver terminar o que está no tópico, atualiza a gold
+        # pelo Dagster e compara cada tabela incremental com um dbt build --full-refresh.
+        run: |
+          ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
+          docker compose stop produtor
+          contar() { docker compose exec -T trino trino --output-format TSV --execute \
+            "SELECT (SELECT count(*) FROM lakehouse.silver.posicoes)
+                  + (SELECT count(*) FROM lakehouse.silver.posicoes_rejeitadas)"; }
+          antes=$(contar)
+          for _ in $(seq 1 20); do
+            sleep 15
+            agora=$(contar)
+            [ "$agora" = "$antes" ] && break
+            antes=$agora
+          done
+          echo "silver estável com $agora posições"
+          gold=$(ci lancar atualizar_gold)
+          ci esperar $gold
+          scripts/conferir_incremental.sh
       - name: Tópico no Redpanda
         run: docker compose exec -T redpanda rpk topic describe onibus.posicoes
       - name: Logs em caso de falha
@@ -124,3 +171,4 @@ jobs:
         run: |
           docker compose ps -a
           docker compose logs --tail=300
+          docker logs receptor-alertas || true

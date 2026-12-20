@@ -17,8 +17,9 @@ vars:
   velocidade_maxima_kmh: 100
   # Um ônibus "passou" pelo ponto de controle se chegou a menos disso dele.
   raio_passagem_m: 300
-  # Janela usada para calcular o intervalo entre ônibus (headway).
-  dias_headway: 7
+  # Quanto do fim de cada tabela incremental é recalculado a cada execução. Precisa passar
+  # do atraso máximo que a silver aceita (60 min, posicao_desatualizada).
+  janela_reprocessamento_min: 70
   motivos_rejeicao:
     - json_invalido
     - sem_prefixo

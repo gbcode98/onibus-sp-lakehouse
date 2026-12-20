@@ -64,6 +64,32 @@ def test_rodar_sobrevive_a_falha_na_captura(kafka):
     assert fonte.chamadas == 3
 
 
+def test_token_recusado_espera_cada_vez_mais_e_sem_traceback(kafka, caplog):
+    from onibus.sptrans import ErroAutenticacao
+
+    class FonteSemToken:
+        chamadas = 0
+
+        def capturar(self):
+            self.chamadas += 1
+            if self.chamadas >= 6:
+                return AGORA, {"l": []}  # o token voltou a funcionar
+            raise ErroAutenticacao("A API Olho Vivo recusou o token.")
+
+    fonte = FonteSemToken()
+    esperas: list[float] = []
+    rodar(
+        Produtor(fonte, kafka, "t"),
+        30,
+        parar=lambda: fonte.chamadas >= 7,
+        dormir=esperas.append,
+    )
+    assert [round(e) for e in esperas] == [60, 120, 240, 480, 600, 30]
+    recusas = [r for r in caplog.records if "recusou" in r.getMessage()]
+    assert len(recusas) == 5
+    assert all(r.exc_info is None for r in recusas)
+
+
 def test_mensagens_invalidas_sao_contadas_e_ignoradas():
     bons = json.dumps({"prefixo": 7, "codigo_linha": "33", "latitude": "-23.5", "acessivel": "sim"})
     linhas, invalidas = mensagens_para_linhas(

@@ -5,13 +5,13 @@ Roda dentro do container do webserver, que já tem o ``dagster-graphql``:
     docker compose exec -T dagster-webserver python - <comando> [args] < scripts/dagster_ci.py
 
 Comandos:
-    lancar JOB [JOB ...]          envia as execuções para a fila (quem executa é o daemon)
-    esperar RUN_ID [...]          espera terminarem; falha se alguma não teve sucesso
+    lancar JOB [...] [--config J] envia as execuções para a fila (quem executa é o daemon)
+    esperar RUN_ID [...]          espera terminarem com --status (padrão SUCCESS)
     esperar-job JOB [--tag k=v]   espera uma execução do job (por exemplo, criada pelo sensor)
     em-sequencia RUN_ID [...]     confere que as execuções não se sobrepuseram (fila com limite 1)
     verificacoes RUN_ID [...]     confere que todas as verificações da execução passaram
     manutencao RUN_ID             confere os arquivos antes e depois da compactação
-    contar JOB N                  confere que o job teve exatamente N execuções
+    contar JOB N [--tag k=v]      confere que o job teve exatamente N execuções
     daemon                        confere que todos os daemons estão saudáveis
 """
 
@@ -35,6 +35,11 @@ TABELAS_MANUTENCAO = {
     "silver.posicoes",
     "silver.posicoes_rejeitadas",
     "intermediario.int_deslocamentos",
+    "intermediario.int_passagens",
+    "gold.velocidade_linha_hora",
+    "gold.velocidade_grade_hora",
+    "gold.headway_linha_hora",
+    "gold.qualidade_hora",
 }
 
 
@@ -105,20 +110,20 @@ def descrever(run: dict[str, Any]) -> str:
 # ------------------------------------------------------------------ comandos
 
 
-def lancar(jobs: list[str]) -> None:
+def lancar(jobs: list[str], config: dict[str, Any] | None) -> None:
     from dagster_graphql import DagsterGraphQLClient
 
     cliente = DagsterGraphQLClient("localhost", port_number=PORTA)
     ids = [
         cliente.submit_job_execution(
-            job, repository_location_name=LOCAL, repository_name=REPOSITORIO
+            job, repository_location_name=LOCAL, repository_name=REPOSITORIO, run_config=config
         )
         for job in jobs
     ]
     print(" ".join(ids))
 
 
-def esperar(run_ids: list[str], limite_s: int) -> None:
+def esperar(run_ids: list[str], limite_s: int, status: str = "SUCCESS") -> None:
     fim = time.monotonic() + limite_s
     pendentes = set(run_ids)
     while pendentes:
@@ -127,8 +132,8 @@ def esperar(run_ids: list[str], limite_s: int) -> None:
             if run["status"] in TERMINAIS:
                 pendentes.discard(run_id)
                 print(descrever(run), file=sys.stderr)
-                if run["status"] != "SUCCESS":
-                    falhar(f"execução {run_id} terminou com {run['status']}")
+                if run["status"] != status:
+                    falhar(f"execução {run_id} terminou com {run['status']}, esperado {status}")
         if pendentes and time.monotonic() > fim:
             falhar(f"execuções sem terminar em {limite_s}s: {sorted(pendentes)}")
         time.sleep(3)
@@ -202,9 +207,14 @@ def manutencao(run_id: str) -> None:
         falhar("a compactação não diminuiu os arquivos de int_deslocamentos")
 
 
-def contar(job: str, esperado: int) -> None:
-    runs = execucoes_do_job(job)
-    print(f"{job}: {len(runs)} execução(ões)", file=sys.stderr)
+def contar(job: str, esperado: int, tag: str | None) -> None:
+    chave, _, valor = (tag or "").partition("=")
+    runs = [
+        run
+        for run in execucoes_do_job(job)
+        if not tag or {t["key"]: t["value"] for t in run["tags"]}.get(chave) == valor
+    ]
+    print(f"{job} ({tag or 'todas'}): {len(runs)} execução(ões)", file=sys.stderr)
     if len(runs) != esperado:
         falhar(f"{job} teve {len(runs)} execuções, esperado {esperado}")
 
@@ -222,10 +232,13 @@ def daemon() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="comando", required=True)
-    sub.add_parser("lancar").add_argument("jobs", nargs="+")
+    p = sub.add_parser("lancar")
+    p.add_argument("jobs", nargs="+")
+    p.add_argument("--config", type=json.loads)
     p = sub.add_parser("esperar")
     p.add_argument("run_ids", nargs="+")
     p.add_argument("--limite", type=int, default=900)
+    p.add_argument("--status", default="SUCCESS", choices=sorted(TERMINAIS))
     p = sub.add_parser("esperar-job")
     p.add_argument("job")
     p.add_argument("--tag")
@@ -238,14 +251,15 @@ def main() -> None:
     p = sub.add_parser("contar")
     p.add_argument("job")
     p.add_argument("esperado", type=int)
+    p.add_argument("--tag")
     sub.add_parser("daemon")
     args = parser.parse_args()
 
     match args.comando:
         case "lancar":
-            lancar(args.jobs)
+            lancar(args.jobs, args.config)
         case "esperar":
-            esperar(args.run_ids, args.limite)
+            esperar(args.run_ids, args.limite, args.status)
         case "esperar-job":
             esperar_job(args.job, args.tag, args.limite)
         case "em-sequencia":
@@ -255,7 +269,7 @@ def main() -> None:
         case "manutencao":
             manutencao(args.run_id)
         case "contar":
-            contar(args.job, args.esperado)
+            contar(args.job, args.esperado, args.tag)
         case "daemon":
             daemon()
 

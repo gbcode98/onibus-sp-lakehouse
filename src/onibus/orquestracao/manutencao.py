@@ -17,11 +17,17 @@ import dagster as dg
 
 from onibus.orquestracao.recursos import Trino
 
+# Todas recebem escrita contínua: o streaming a cada micro-lote, o dbt a cada 15 min.
 TABELAS = (
     "bronze.posicoes",
     "silver.posicoes",
     "silver.posicoes_rejeitadas",
     "intermediario.int_deslocamentos",
+    "intermediario.int_passagens",
+    "gold.velocidade_linha_hora",
+    "gold.velocidade_grade_hora",
+    "gold.headway_linha_hora",
+    "gold.qualidade_hora",
 )
 
 

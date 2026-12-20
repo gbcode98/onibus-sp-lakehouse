@@ -81,7 +81,7 @@ flowchart LR
 |---|---|---|
 | Orquestração | [Dagster](https://dagster.io) 1.13 + `dagster-dbt` | Ativos com linhagem do Kafka à gold, agendas, sensor, verificações e manutenção. Histórico no Postgres |
 | Mensageria | [Redpanda](https://redpanda.com) 26.3 + Console | Broker compatível com Kafka, sem ZooKeeper nem JVM |
-| Consulta e transformação | [Trino](https://trino.io) 484 + [dbt](https://www.getdbt.com) 1.12 (`dbt-trino`) | Camada gold em SQL, com modelo incremental por `MERGE`, testes unitários e testes de dados |
+| Consulta e transformação | [Trino](https://trino.io) 484 + [dbt](https://www.getdbt.com) 1.12 (`dbt-trino`) | Camada gold em SQL, com modelos incrementais por janela de tempo, testes unitários e testes de dados |
 | Processamento em streaming | [Apache Spark](https://spark.apache.org) 4.1 (Structured Streaming) | Camada silver: marca d'água, `dropDuplicatesWithinWatermark`, `foreachBatch` idempotente |
 | Formato de tabela | [Apache Iceberg](https://iceberg.apache.org) 1.12 | Tabelas com snapshots, particionamento oculto e metadados consultáveis |
 | Catálogo | [Iceberg REST catalog](https://github.com/apache/iceberg/tree/main/docker/iceberg-rest-fixture) 1.10 | Implementação de referência da especificação REST. pyiceberg, Spark e Trino enxergam as mesmas tabelas |
@@ -173,9 +173,9 @@ LIMIT 10;
 
 ### Sem token: a gravação de exemplo
 
-`dados/exemplo/gravacao-sintetica.jsonl` tem 6 capturas no formato exato de `GET /Posicao`. As **linhas e os trajetos são reais**: 8000-10 nos dois sentidos, 875A-10 e 917H-10, tirados do GTFS. Os **11 ônibus, os horários e os códigos internos são inventados**. Cada ônibus anda cerca de 150 m por captura sobre o trajeto oficial. Um ônibus de cada linha com três ou mais veículos só transmite a cada duas capturas, para exercitar a deduplicação, e um deles manda uma vez a coordenada 0,0, uma falha de GPS. O arquivo é gerado por [`scripts/gerar_gravacao_sintetica.py`](scripts/gerar_gravacao_sintetica.py).
+`dados/exemplo/gravacao-sintetica.jsonl` tem 6 capturas no formato exato de `GET /Posicao`. As **linhas e os trajetos são reais**: 8000-10 nos dois sentidos, 875A-10 e 917H-10, tirados do GTFS. Os **11 ônibus, os horários e os códigos internos são inventados**. Cada ônibus anda cerca de 150 m por captura sobre o trajeto oficial. Um ônibus de cada linha com três ou mais veículos só transmite a cada duas capturas, para exercitar a deduplicação, e um deles manda uma vez a coordenada 0,0, uma falha de GPS. Os dois ônibus da 917H-10 passam, um depois do outro, pelo ponto de controle do trajeto, o que alimenta o intervalo entre ônibus da gold. O arquivo é gerado por [`scripts/gerar_gravacao_sintetica.py`](scripts/gerar_gravacao_sintetica.py).
 
-Com `FONTE=gravacao`, o produtor reproduz o arquivo em loop e traz os horários para o presente. É assim que o CI roda.
+Com `FONTE=gravacao`, o produtor reproduz o arquivo em loop e traz os horários para o presente. É assim que o CI roda. Se `INTERVALO_SEGUNDOS` for menor que o intervalo da gravação, a reprodução fica acelerada: uma volta só começa onde a anterior terminou, e os horários andam à frente do relógio.
 
 Para ter uma gravação **real** e reproduzi-la depois:
 
@@ -208,18 +208,19 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 ### Gold
 
 - **Velocidade a partir do GPS.** `int_deslocamentos` liga cada posição à anterior do mesmo ônibus na mesma viagem e calcula distância (`great_circle_distance`) e velocidade. Intervalos com menos de 10 s amplificam o erro do GPS, e intervalos com mais de 5 min escondem o trajeto real: os dois ficam de fora. Acima de 100 km/h é salto de GPS, marcado como implausível.
-- **Modelo incremental por `MERGE`.** `int_deslocamentos` é a tabela que mais cresce. A cada execução, só as posições novas são processadas, com 30 minutos de folga para que cada ônibus tenha a posição anterior, e mescladas pela chave (veículo + horário).
+- **Incremental por janela de tempo.** Os modelos intermediários e a gold não são reconstruídos a cada 15 minutos. Cada execução recalcula só a **janela de reprocessamento**: do fim do que já está gravado menos 70 minutos (`janela_reprocessamento_min`) até agora. Ela é maior que o atraso máximo que a silver aceita (60 minutos), então uma posição que chega atrasada ainda entra no cálculo. A estratégia `substituir_periodo` ([macro própria](dbt/macros/incremental_por_periodo.sql)) apaga a janela e grava o resultado novo. Ao contrário de um `MERGE`, ela também tira o que deixou de existir (por exemplo, o trecho que uma posição atrasada dividiu em dois). Como a janela parte do que já está gravado, uma execução que falha é coberta pela seguinte. O histórico fica inteiro: o intervalo entre ônibus de meses atrás continua na tabela.
 - **Regularidade, não atraso.** O GTFS da SPTrans é baseado em frequência ("um ônibus a cada 10 min"), sem horário fixo de partida. Por isso a métrica certa é o intervalo entre ônibus (*headway*): ele é medido onde cada ônibus passa pelo **ponto de controle** (o ponto do traçado oficial na metade do trajeto) e comparado ao intervalo planejado em `frequencies.txt`. Intervalo menor que 1/4 do planejado é **comboio**, maior que o dobro é **buraco**.
 - **Velocidade por região.** Uma grade de 0,01° (cerca de 1 km) mostra onde o trânsito trava, independentemente da linha. Ela é a base para o mapa da etapa 5.
-- **Testes em três níveis.** Os **testes unitários do dbt** verificam a lógica com dados fixos: 150 m em 30 s têm de dar 18 km/h, e uma sequência de passagens tem de dar o intervalo e os comboios esperados. Os **testes de dados** verificam chaves únicas, valores aceitos e limites de velocidade nos dados reais. O **`source freshness`** avisa se a silver parou de receber dados.
+- **Testes em três níveis.** Os **testes unitários do dbt** verificam a lógica com dados fixos: 150 m em 30 s têm de dar 18 km/h, uma sequência de passagens tem de dar o intervalo e os comboios esperados, e o caminho incremental de cada modelo só pode recalcular a janela, sem perder a posição atrasada. Os **testes de dados** verificam chaves únicas, valores aceitos e limites de velocidade nos dados reais. O **`source freshness`** avisa se a silver parou de receber dados.
 
 ### Orquestração
 
 - **Ativos, não tarefas.** Cada tabela é um ativo do Dagster, e o grafo vai do tópico do Redpanda até a gold. O tópico, a bronze e a silver de streaming entram como **ativos externos**: o Dagster não os executa (são serviços que rodam sem parar), mas mostra de onde vêm os dados. Cada modelo do dbt vira um ativo com a chave `[schema, tabela]`, e as fontes do dbt (`silver.posicoes`, `silver.linhas`...) se ligam sozinhas aos ativos de mesmo nome.
 - **Testes do dbt como verificações.** Cada teste de dados vira um *asset check* do Dagster, com o resultado no histórico do ativo. Duas verificações a mais, na bronze e na silver, falham se a última gravação tem mais de 10 minutos: é o alarme de que o streaming parou.
 - **Agendas no fuso de São Paulo.** GTFS às 4h, manutenção às 3h30 e gold a cada 15 minutos. Um **sensor** dispara a carga do GTFS uma única vez (`run_key`) quando `silver.linhas` ainda não existe, para a stack nova não ficar sem GTFS até a madrugada seguinte.
-- **Uma escrita por vez no Trino.** Os jobs de gold e de manutenção levam a tag `lakehouse/escrita=trino`, limitada a 1 na fila do Dagster (`QueuedRunCoordinator`). Assim a compactação nunca disputa a mesma tabela com um `MERGE` do dbt.
-- **Manutenção do Iceberg.** O streaming grava um arquivo pequeno por micro-lote, e cada `MERGE` cria arquivos de exclusão. Todo dia, nas tabelas que mais recebem escrita, o job roda pelo Trino `optimize` (junta arquivos pequenos e aplica as exclusões), `expire_snapshots` e `remove_orphan_files` com retenção de 3 dias, mais que o suficiente para o Spark reprocessar um lote. O número de arquivos antes e depois fica nos metadados da execução.
+- **Uma escrita por vez no Trino.** Os jobs de gold e de manutenção levam a tag `lakehouse/escrita=trino`, limitada a 1 na fila do Dagster (`QueuedRunCoordinator`). Assim a compactação nunca disputa a mesma tabela com uma escrita do dbt.
+- **Manutenção do Iceberg.** O streaming grava um arquivo pequeno por micro-lote, e cada execução incremental do dbt cria arquivos de exclusão. Todo dia, nas tabelas que recebem escrita contínua (bronze, silver, intermediárias e gold), o job roda pelo Trino `optimize` (junta arquivos pequenos e aplica as exclusões), `expire_snapshots` e `remove_orphan_files` com retenção de 3 dias, mais que o suficiente para o Spark reprocessar um lote. O número de arquivos antes e depois fica nos metadados da execução.
+- **Alertas.** Um sensor avisa quando qualquer job falha, e outro quando uma verificação não passa (um teste do dbt ou o streaming parado). O alerta vai para o log do daemon e, com `ALERTA_WEBHOOK_URL` no `.env`, para um webhook do Slack ou do Discord. Esses sensores ficam sempre ligados.
 - **Manifest do dbt no build da imagem.** O `dbt parse` roda no `docker build`. O Dagster lê o grafo do manifest pronto, sem compilar o projeto a cada subida.
 
 ## Tabelas
@@ -272,6 +273,8 @@ Uma linha por veículo e horário de posição, já validada. Partição: dia de
 | `headway_linha_hora` | linha + sentido + data + hora | `headway_medio_min`, `headway_planejado_min`, `coeficiente_variacao`, `comboios`, `buracos` |
 | `qualidade_hora` | data + hora de captura | `posicoes_validas`, `posicoes_rejeitadas`, `pct_rejeitadas`, `pct_com_gtfs`, `defasagem_mediana_s`, contagem por motivo |
 
+Toda tabela da gold tem também `inicio_hora`, o início da hora em UTC (`timestamp with time zone`), que serve de partição e de coluna da janela incremental.
+
 Os modelos intermediários (schema `intermediario`) também podem ser consultados: `int_deslocamentos`, `int_pontos_controle` e `int_passagens`.
 
 ## Testes
@@ -282,13 +285,15 @@ pytest          # sem internet e sem Docker: Kafka em memória, catálogo Iceber
 ruff check . && ruff format --check .
 ```
 
-O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor e conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
+O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor, conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações e disparam os alertas com execuções reais numa instância temporária do Dagster. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
 
 No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. As agendas ficam desligadas e tudo passa pelo daemon do Dagster, como em produção:
 
 1. O sensor é ligado e dispara a carga do GTFS.
 2. A gold entra na fila.
 3. Uma segunda gold (pelo caminho incremental) e a manutenção entram juntas na fila.
+4. Um job é forçado a falhar, e o alerta tem de chegar a um webhook de teste.
+5. A entrada de dados para, a gold é atualizada mais uma vez e cada tabela incremental é comparada, linha a linha, com uma reconstrução do zero (`dbt build --full-refresh`, em [`scripts/conferir_incremental.sh`](scripts/conferir_incremental.sh)).
 
 [`scripts/dagster_ci.py`](scripts/dagster_ci.py) confere cada resultado pela API GraphQL do Dagster, e o job consulta a gold pelo Trino. Ele só passa se todas as condições abaixo forem atendidas:
 
@@ -298,7 +303,9 @@ No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação 
 - a falha de GPS da gravação aparece em `silver.posicoes_rejeitadas`;
 - todos os testes do dbt e as duas verificações de atualização do streaming passam;
 - a fila roda a gold e a manutenção uma depois da outra, nunca juntas;
-- a manutenção passa pelas quatro tabelas e diminui o número de arquivos de `int_deslocamentos`;
+- a manutenção passa por todas as tabelas e diminui o número de arquivos de `int_deslocamentos`;
+- nenhum alerta é enviado enquanto tudo dá certo, e o job com falha gera o alerta no webhook;
+- as tabelas incrementais (intermediárias e gold, inclusive o intervalo entre ônibus) ficam idênticas à reconstrução do zero;
 - todos os daemons do Dagster estão saudáveis.
 
 ## Estrutura
@@ -314,11 +321,11 @@ src/onibus/
   catalogo.py      catálogo REST e bucket S3 (pyiceberg)
   resumo.py        números de qualquer tabela, para conferência
   cli.py           comandos: produtor, bronze, gtfs, gravar, resumo
-  orquestracao/    Dagster: ativos, dbt, verificações, manutenção, agendas e sensor
+  orquestracao/    Dagster: ativos, dbt, verificações, manutenção, agendas, sensores e alertas
 dados/exemplo/     gravação sintética sobre trajetos reais
 dbt/               projeto dbt da camada gold (staging, intermediario, gold, testes)
 docker/            imagens da aplicação (Python), do Spark, do dbt e do Dagster; catálogo do Trino
-scripts/           gerador da gravação; espera de tabelas e conferências do Dagster no CI
+scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas)
 tests/             testes do pytest
 ```
 

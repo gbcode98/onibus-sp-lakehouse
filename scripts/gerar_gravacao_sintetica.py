@@ -4,6 +4,8 @@ Os letreiros, sentidos e trajetos são reais (GTFS da SPTrans). Os veículos, os
 e o código interno das linhas (cl) são inventados: cada ônibus anda ~150 m por captura
 sobre o trajeto oficial. Um veículo de cada linha com 3+ ônibus só transmite a cada duas
 capturas (testa a deduplicação), e um deles manda uma vez a coordenada 0,0 (falha de GPS).
+Os dois ônibus da 917H-10 passam, um depois do outro, pelo ponto de controle (metade do
+trajeto): é o que alimenta as passagens e o intervalo entre ônibus (headway) da gold.
 
 Uso: python scripts/gerar_gravacao_sintetica.py <gtfs.zip> [saida.jsonl]
 """
@@ -29,6 +31,9 @@ CAPTURAS = 6
 PASSO_M = 150
 ESPACO_ENTRE_ONIBUS_M = 2_500
 FALHA_GPS = (90204, 3)  # (prefixo, captura)
+# shape_id -> (distância do 1º ônibus antes da metade do trajeto, espaço entre os ônibus), em m.
+# 450 m antes e 300 m de distância: o 1º chega à metade na 4ª captura, o 2º na 2ª.
+PASSAM_PELO_PONTO_DE_CONTROLE = {"84030": (450, 300)}
 
 
 def ler_trajetos(caminho_zip: str, ids: set[str]) -> dict[str, list[tuple[float, float, float]]]:
@@ -61,6 +66,12 @@ def main(caminho_zip: str, saida: str) -> None:
             capturado = INICIO + timedelta(seconds=30 * i)
             resposta = {"hr": (capturado - timedelta(hours=3)).strftime("%H:%M"), "l": []}
             for letreiro, sentido, cl, shape, destino, origem, prefixos in LINHAS:
+                trajeto = trajetos[shape]
+                if shape in PASSAM_PELO_PONTO_DE_CONTROLE:
+                    antes, espaco = PASSAM_PELO_PONTO_DE_CONTROLE[shape]
+                    inicio_m = trajeto[-1][0] / 2 - antes
+                else:
+                    inicio_m, espaco = 0, ESPACO_ENTRE_ONIBUS_M
                 veiculos = []
                 for k, prefixo in enumerate(prefixos):
                     if k == 2:  # transmite a cada duas capturas: repete a posição anterior
@@ -69,7 +80,7 @@ def main(caminho_zip: str, saida: str) -> None:
                     else:
                         passo = i
                         ta = capturado - timedelta(seconds=5 + 7 * k)
-                    lat, lon = ponto(trajetos[shape], k * ESPACO_ENTRE_ONIBUS_M + passo * PASSO_M)
+                    lat, lon = ponto(trajeto, inicio_m + k * espaco + passo * PASSO_M)
                     if (prefixo, i) == FALHA_GPS:
                         lat, lon = 0.0, 0.0
                     veiculos.append(

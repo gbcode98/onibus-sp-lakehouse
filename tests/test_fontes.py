@@ -32,6 +32,32 @@ def test_gravacao_reproduz_em_loop_trazendo_para_o_presente():
     assert primeiro_ta.startswith("2027-01-05T11:59")
 
 
+def test_reproducao_acelerada_nao_sobrepoe_as_voltas():
+    # Capturas pedidas a cada 5 s, gravadas a cada 30 s (o CI): o relógio, lido no
+    # início de cada volta, anda menos que a gravação. A volta seguinte começa onde a
+    # anterior terminou.
+    agora = datetime(2027, 1, 5, 12, 0, tzinfo=UTC)
+    total = len(list(ler_gravacao(GRAVACAO_EXEMPLO)))
+    instantes = (agora + timedelta(seconds=5 * total * volta) for volta in range(3))
+    fonte = FonteGravacao(GRAVACAO_EXEMPLO, relogio=lambda: next(instantes))
+
+    capturas = [fonte.capturar() for _ in range(3 * total)]
+
+    assert capturas[total][0] == agora + timedelta(seconds=30 * total)
+    assert capturas[2 * total][0] == agora + timedelta(seconds=60 * total)
+    # Mesmo veículo e mesmo horário é sempre a mesma coordenada (a deduplicação da
+    # silver guarda só uma), e os horários de cada veículo nunca voltam.
+    coordenadas: dict[tuple[int, str], tuple[float, float]] = {}
+    ultimo_ta: dict[int, str] = {}
+    for _, resposta in capturas:
+        for linha in resposta["l"]:
+            for v in linha["vs"]:
+                chave = (v["p"], v["ta"])
+                assert coordenadas.setdefault(chave, (v["py"], v["px"])) == (v["py"], v["px"])
+                assert v["ta"] >= ultimo_ta.get(v["p"], "")
+                ultimo_ta[v["p"]] = v["ta"]
+
+
 def test_gravar_e_ler_gz(tmp_path):
     caminho = tmp_path / "sub" / "capturas.jsonl.gz"
     momento = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)

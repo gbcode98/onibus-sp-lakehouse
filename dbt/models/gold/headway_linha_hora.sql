@@ -1,9 +1,22 @@
 -- Intervalo entre ônibus (headway) observado no ponto de controle, comparado ao planejado
 -- no GTFS. Comboio: intervalo menor que 1/4 do planejado (ônibus colados). Buraco: maior
 -- que o dobro (passageiro esperando demais).
+-- Incremental: só as horas da janela de reprocessamento são recalculadas. As passagens
+-- começam 2 h antes da janela, para a primeira passagem dela ter a anterior.
+{{
+    config(
+        materialized='incremental',
+        incremental_strategy='substituir_periodo',
+        views_enabled=false,
+        meta={'coluna_periodo': 'inicio_hora'},
+        properties={'partitioning': "ARRAY['day(inicio_hora)']"},
+    )
+}}
+
 with passagens as (
     select
         p.*,
+        date_trunc('hour', p.passagem_em) as inicio_hora,
         p.passagem_em at time zone '{{ var("fuso") }}' as passagem_local,
         date_diff(
             'second',
@@ -11,6 +24,9 @@ with passagens as (
             p.passagem_em
         ) as headway_s
     from {{ ref('int_passagens') }} as p
+    {% if is_incremental() %}
+        where p.passagem_em >= {{ inicio_da_janela('inicio_hora', this) }} - interval '2' hour
+    {% endif %}
 ),
 
 planejado as (
@@ -26,6 +42,7 @@ intervalos as (
         p.trip_id,
         cast(p.passagem_local as date) as data,
         hour(p.passagem_local) as hora,
+        p.inicio_hora,
         p.headway_s,
         pl.headway_planejado_s
     from passagens as p
@@ -35,6 +52,9 @@ intervalos as (
     -- Mais de 2 h sem ônibus é pausa de operação, não intervalo.
     where p.headway_s is not null
       and p.headway_s <= 7200
+    {% if is_incremental() %}
+      and p.passagem_em >= {{ inicio_da_janela('inicio_hora', this) }}
+    {% endif %}
 )
 
 select
@@ -43,6 +63,7 @@ select
     l.nome_linha,
     i.data,
     i.hora,
+    i.inicio_hora,
     count(*) as intervalos,
     round(avg(i.headway_s) / 60e0, 1) as headway_medio_min,
     round(approx_percentile(i.headway_s, 0.5) / 60e0, 1) as headway_mediano_min,
@@ -54,4 +75,4 @@ select
 from intervalos as i
 left join {{ ref('stg_linhas') }} as l
     on i.trip_id = l.trip_id
-group by i.letreiro, i.sentido, l.nome_linha, i.data, i.hora
+group by i.letreiro, i.sentido, l.nome_linha, i.data, i.hora, i.inicio_hora
