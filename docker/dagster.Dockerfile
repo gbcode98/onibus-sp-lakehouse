@@ -1,0 +1,30 @@
+# Dagster (webserver e daemon) com o projeto dbt já compilado no manifest.
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DAGSTER_HOME=/opt/dagster/home \
+    DBT_PROJECT_DIR=/app/dbt \
+    DBT_PROFILES_DIR=/app/dbt \
+    DBT_SEND_ANONYMOUS_USAGE_STATS=false
+# Os mesmos valores do compose: com o perfil igual ao do build, o dbt aproveita o
+# parse incremental (partial_parse) em vez de reler o projeto a cada execução.
+ENV TRINO_HOST=trino \
+    TRINO_PORT=8080
+
+RUN useradd --create-home dagster
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+RUN pip install ".[dagster]"
+
+COPY dbt ./dbt
+COPY docker/dagster.yaml ${DAGSTER_HOME}/dagster.yaml
+# O manifest sai no build: o Dagster lê o grafo do dbt sem rodar `dbt parse` a cada subida.
+RUN cd dbt && dbt parse \
+    && chown -R dagster:dagster /app/dbt ${DAGSTER_HOME}
+
+USER dagster
+EXPOSE 3000
+CMD ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-m", "onibus.orquestracao"]

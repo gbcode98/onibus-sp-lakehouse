@@ -28,16 +28,18 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - run: pip install -e ".[dev,spark,dbt]"
+      - run: pip install -e ".[dev,spark,dbt,dagster]"
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -rs
       - name: Validar o projeto dbt
         working-directory: dbt
         run: dbt parse --profiles-dir .
+      - name: Validar as definições do Dagster
+        run: dagster definitions validate -m onibus.orquestracao
 
   e2e:
-    name: Pipeline completo (Docker + Redpanda + Spark + Iceberg + Trino + dbt)
+    name: Pipeline completo (Docker + Redpanda + Spark + Iceberg + Trino + dbt + Dagster)
     needs: testes
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -45,8 +47,10 @@ jobs:
       - uses: actions/checkout@v7
       - name: Configurar ambiente
         # Sem token no CI: reproduz a gravação sintética, com ciclos e lotes curtos.
+        # Agendas e sensores desligados: os jobs do Dagster são disparados pelos passos abaixo.
         run: |
           cp .env.example .env
+          sed -i 's/^AUTOMACOES_ATIVAS=.*/AUTOMACOES_ATIVAS=false/' .env
           sed -i 's/^FONTE=.*/FONTE=gravacao/' .env
           sed -i 's/^INTERVALO_SEGUNDOS=.*/INTERVALO_SEGUNDOS=5/' .env
           sed -i 's/^LOTE_MAX_SEGUNDOS=.*/LOTE_MAX_SEGUNDOS=10/' .env
@@ -55,17 +59,30 @@ jobs:
         run: docker compose up -d --build
       - name: Esperar a camada bronze receber pelo menos dois lotes
         run: python3 scripts/esperar_tabela.py bronze.posicoes "registros > 0 and snapshots >= 2"
-      - name: Esperar o GTFS e a camada silver
+      - name: Carga inicial do GTFS pelo sensor do Dagster
+        # Liga só o sensor: o daemon o avalia, vê que silver.linhas não existe e põe a carga na fila.
+        run: |
+          ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
+          docker compose exec -T dagster-webserver \
+            dagster sensor start gtfs_carga_inicial -m onibus.orquestracao
+          ci esperar-job carregar_gtfs --tag dagster/sensor_name=gtfs_carga_inicial
+      - name: Esperar a camada silver
         run: |
           # GTFS completo, posições válidas cruzadas com o GTFS e a falha de GPS da gravação rejeitada.
           python3 scripts/esperar_tabela.py silver.linhas "registros > 1000"
           python3 scripts/esperar_tabela.py silver.posicoes "registros > 0 and com_gtfs > 0"
           python3 scripts/esperar_tabela.py silver.posicoes_rejeitadas \
             "motivos.get('coordenada_fora_da_regiao', 0) > 0"
-      - name: dbt build (testes unitários, modelos e testes de dados)
-        run: docker compose run --rm dbt build
-      - name: dbt build de novo (caminho incremental)
-        run: docker compose run --rm dbt build --select int_deslocamentos+
+      - name: Camada gold pela fila do Dagster (dbt build e verificações)
+        run: |
+          ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
+          gold=$(ci lancar atualizar_gold)
+          ci esperar $gold
+          # Testes do dbt e as duas verificações de atualização do streaming, todos aprovados.
+          ci verificacoes $gold \
+            --obrigatoria bronze/posicoes:recebendo_dados \
+            --obrigatoria silver/posicoes:recebendo_dados
+          echo "GOLD=$gold" >> "$GITHUB_ENV"
       - name: Atualização da silver (dbt source freshness)
         run: docker compose run --rm dbt source freshness
       - name: Conferir a camada gold pelo Trino
@@ -79,6 +96,27 @@ jobs:
             --execute "SELECT count(*) FROM lakehouse.gold.velocidade_linha_hora")
           echo "velocidade_linha_hora: $linhas linhas"
           test "$linhas" -gt 0
+      - name: Gold incremental e manutenção do Iceberg juntas na fila
+        # As duas levam a tag lakehouse/escrita=trino (limite 1): a fila tem de rodar uma depois
+        # da outra. A gold vai pelo MERGE do int_deslocamentos; a manutenção compacta o resultado.
+        run: |
+          ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
+          read -r gold2 manutencao <<< "$(ci lancar atualizar_gold manutencao_iceberg)"
+          ci esperar $gold2 $manutencao
+          ci em-sequencia $GOLD $gold2 $manutencao
+          ci verificacoes $gold2
+          ci manutencao $manutencao
+          docker compose logs dagster-daemon | grep "incremental model intermediario.int_deslocamentos" \
+            | grep "MERGE"
+      - name: Daemon, sensor, agendas e UI do Dagster
+        run: |
+          ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
+          # O sensor continuou rodando durante o teste todo, mas a carga inicial só aconteceu uma vez.
+          ci contar carregar_gtfs 1
+          ci daemon
+          docker compose exec -T dagster-webserver dagster schedule list -m onibus.orquestracao
+          docker compose exec -T dagster-webserver dagster sensor list -m onibus.orquestracao
+          curl -fsS http://localhost:3000/server_info
       - name: Tópico no Redpanda
         run: docker compose exec -T redpanda rpk topic describe onibus.posicoes
       - name: Logs em caso de falha
