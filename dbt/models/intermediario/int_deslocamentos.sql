@@ -1,12 +1,13 @@
 -- Cada linha é o trecho que um ônibus percorreu entre duas posições seguidas de GPS.
--- Incremental: a cada execução, reprocessa a janela de reprocessamento (mais que o atraso
--- máximo aceito pela silver, para incluir as posições que chegam atrasadas) e mescla pela
--- chave. Cada veículo tem a posição anterior dentro da janela.
+-- Incremental: a cada execução, recalcula e substitui a janela de reprocessamento (mais
+-- que o atraso máximo aceito pela silver, para incluir as posições que chegam atrasadas).
+-- As posições começam 5 min antes da janela, para o primeiro trecho dela ter a anterior.
 {{
     config(
         materialized='incremental',
-        incremental_strategy='merge',
-        unique_key=['prefixo', 'posicao_em'],
+        incremental_strategy='substituir_periodo',
+        views_enabled=false,
+        meta={'coluna_periodo': 'posicao_em'},
         on_schema_change='append_new_columns',
         properties={'partitioning': "ARRAY['day(posicao_em)']"},
     )
@@ -17,7 +18,7 @@ with posicoes as (
     from {{ ref('stg_posicoes') }}
     where linha_no_gtfs
     {% if is_incremental() %}
-        and posicao_em >= {{ inicio_da_janela('posicao_em', this) }}
+        and posicao_em >= {{ inicio_da_janela('posicao_em', this) }} - interval '5' minute
     {% endif %}
 ),
 
@@ -66,3 +67,6 @@ select
 from medidas
 -- Intervalos muito curtos amplificam o erro do GPS; muito longos escondem o trajeto real.
 where intervalo_s between 10 and 300
+{% if is_incremental() %}
+  and posicao_em >= {{ inicio_da_janela('posicao_em', this) }}
+{% endif %}

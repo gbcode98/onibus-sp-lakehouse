@@ -2,8 +2,8 @@ models:
   - name: int_deslocamentos
     description: >
       Trecho percorrido por um ônibus entre duas posições seguidas de GPS da mesma viagem,
-      com distância (fórmula do grande círculo) e velocidade. Incremental por merge, com a
-      janela de reprocessamento (`janela_reprocessamento_min`).
+      com distância (fórmula do grande círculo) e velocidade. Incremental: a janela de
+      reprocessamento (`janela_reprocessamento_min`) é recalculada e substituída.
     data_tests:
       - unique:
           arguments:
@@ -91,7 +91,8 @@ unit_tests:
     description: >
       Incremental. A tabela já vai até 13:00 e a janela começa às 11:00 (13:00 - 70 min, no
       início da hora). As posições de 12:05, que chegaram com 55 min de atraso, viram
-      deslocamento. As de 10:30, fora da janela, não são reprocessadas.
+      deslocamento. As de 10:30, fora da janela, não são reprocessadas. O trecho de C que
+      termina às 11:00:20 entra: a posição anterior, de 10:58, vem dos 5 min antes da janela.
     model: int_deslocamentos
     overrides:
       macros:
@@ -108,9 +109,12 @@ unit_tests:
           - {prefixo: "A", posicao_em: "2026-12-19 12:05:30 UTC", trip_id: "T-0", latitude: -23.498651, longitude: -46.6, linha_no_gtfs: true}
           - {prefixo: "B", posicao_em: "2026-12-19 10:30:00 UTC", trip_id: "T-0", latitude: -23.500000, longitude: -46.6, linha_no_gtfs: true}
           - {prefixo: "B", posicao_em: "2026-12-19 10:30:30 UTC", trip_id: "T-0", latitude: -23.498651, longitude: -46.6, linha_no_gtfs: true}
+          - {prefixo: "C", posicao_em: "2026-12-19 10:58:00 UTC", trip_id: "T-0", latitude: -23.500000, longitude: -46.6, linha_no_gtfs: true}
+          - {prefixo: "C", posicao_em: "2026-12-19 11:00:20 UTC", trip_id: "T-0", latitude: -23.498651, longitude: -46.6, linha_no_gtfs: true}
     expect:
       rows:
-        - {prefixo: "A", posicao_em: "2026-12-19 12:05:30 UTC", velocidade_kmh: 18.0}
+        - {prefixo: "A", posicao_em: "2026-12-19 12:05:30 UTC", intervalo_s: 30.0}
+        - {prefixo: "C", posicao_em: "2026-12-19 11:00:20 UTC", intervalo_s: 140.0}
 
   - name: passagens_da_janela
     description: >
