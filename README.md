@@ -155,10 +155,10 @@ docker compose exec bronze onibus resumo --tabela silver.linhas
 ```
 *(números ilustrativos)*
 
-Na primeira subida, um sensor do Dagster carrega o GTFS sem esperar a agenda das 4h, e a gold é atualizada a cada 15 minutos. Para rodar um job na hora, use o botão *Materialize* na UI ou:
+Na primeira subida, um sensor do Dagster carrega o GTFS sem esperar a agenda das 4h, e a gold é atualizada a cada 15 minutos. Para rodar um job na hora, use o botão *Materialize* na UI ou o comando abaixo. Os dois passam pela fila, então respeitam o limite de uma escrita por vez:
 
 ```bash
-docker compose exec dagster-webserver dagster job execute -m onibus.orquestracao -j atualizar_gold
+docker compose exec dagster-webserver dagster job launch -m onibus.orquestracao -j atualizar_gold
 docker compose run --rm dbt build              # dbt avulso, para desenvolver os modelos
 docker compose exec trino trino --catalog lakehouse --schema gold
 ```
@@ -282,15 +282,24 @@ pytest          # sem internet e sem Docker: Kafka em memória, catálogo Iceber
 ruff check . && ruff format --check .
 ```
 
-O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite e rodam o job de manutenção com um Trino falso. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
+O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor e conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
 
-No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. Com as agendas desligadas, ele dispara os jobs do Dagster na ordem: carga do GTFS, gold duas vezes (a segunda pelo caminho incremental) e manutenção. Depois, consulta a gold pelo Trino. Ele só passa se, além disso, as condições abaixo forem atendidas:
+No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. As agendas ficam desligadas e tudo passa pelo daemon do Dagster, como em produção:
+
+1. O sensor é ligado e dispara a carga do GTFS.
+2. A gold entra na fila.
+3. Uma segunda gold (pelo caminho incremental) e a manutenção entram juntas na fila.
+
+[`scripts/dagster_ci.py`](scripts/dagster_ci.py) confere cada resultado pela API GraphQL do Dagster, e o job consulta a gold pelo Trino. Ele só passa se todas as condições abaixo forem atendidas:
 
 - a `bronze.posicoes` recebe pelo menos dois lotes;
-- o GTFS completo é carregado pelo Dagster;
+- o sensor carrega o GTFS completo, uma única vez, mesmo com o sensor ligado o teste inteiro;
 - a `silver.posicoes` recebe posições cruzadas com o GTFS;
 - a falha de GPS da gravação aparece em `silver.posicoes_rejeitadas`;
-- a compactação diminui o número de arquivos de `int_deslocamentos`.
+- todos os testes do dbt e as duas verificações de atualização do streaming passam;
+- a fila roda a gold e a manutenção uma depois da outra, nunca juntas;
+- a manutenção passa pelas quatro tabelas e diminui o número de arquivos de `int_deslocamentos`;
+- todos os daemons do Dagster estão saudáveis.
 
 ## Estrutura
 
@@ -309,7 +318,7 @@ src/onibus/
 dados/exemplo/     gravação sintética sobre trajetos reais
 dbt/               projeto dbt da camada gold (staging, intermediario, gold, testes)
 docker/            imagens da aplicação (Python), do Spark, do dbt e do Dagster; catálogo do Trino
-scripts/           gerador da gravação e espera de tabelas no CI
+scripts/           gerador da gravação; espera de tabelas e conferências do Dagster no CI
 tests/             testes do pytest
 ```
 
