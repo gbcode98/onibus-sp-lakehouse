@@ -4,7 +4,8 @@ Uso no CI: docker compose exec -T painel python - < scripts/conferir_painel.py
 
 1. Cada consulta do painel roda no Trino e devolve linhas.
 2. A página inteira roda (AppTest do Streamlit) sem erro nem aviso, com ônibus no mapa,
-   as células de velocidade e os três gráficos.
+   o caminho de cada um, o trajeto planejado das linhas, as células de velocidade (com a
+   camada ligada) e os três gráficos.
 """
 
 import json
@@ -18,8 +19,11 @@ from onibus.painel import dados
 falhas = []
 
 con = dados.conexao_padrao()
+letreiros = tuple(dados.onibus_agora(con)["letreiro"].unique()[:5])
 consultas = {
     "onibus_agora": lambda: dados.onibus_agora(con),
+    "rastros": lambda: dados.rastros(con),
+    "trajetos_planejados": lambda: dados.trajetos_planejados(con, letreiros),
     "velocidade_por_celula": lambda: dados.velocidade_por_celula(con, 24),
     "velocidade_por_linha": lambda: dados.velocidade_por_linha(con, 24),
     "intervalos_por_linha": lambda: dados.intervalos_por_linha(con, 24),
@@ -35,6 +39,7 @@ for nome, consulta in consultas.items():
 app = Path(dados.__file__).parent / "app.py"
 at = AppTest.from_file(str(app), default_timeout=120).run()
 at.button_group(key="janela").set_value("24 horas").run()
+at.toggle(key="celulas").set_value(True).run()
 for erro in at.exception:
     falhas.append(f"exceção na página: {erro.message}")
 for aviso in at.warning:
@@ -46,9 +51,9 @@ if metricas.get("Ônibus no mapa", "0") == "0":
 if metricas.get("Velocidade média") in (None, "—"):
     falhas.append("sem velocidade média")
 [mapa] = at.get("deck_gl_json_chart")
-camadas = {c["@@type"]: len(c["data"]) for c in json.loads(mapa.proto.json)["layers"]}
+camadas = {c["id"]: len(c["data"]) for c in json.loads(mapa.proto.json)["layers"]}
 print("camadas do mapa:", camadas)
-if camadas.get("ScatterplotLayer", 0) == 0 or camadas.get("PolygonLayer", 0) == 0:
+if any(camadas.get(c, 0) == 0 for c in ("celulas", "trajetos", "rastros", "onibus")):
     falhas.append(f"mapa incompleto: {camadas}")
 graficos = len(at.get("vega_lite_chart"))
 print("gráficos:", graficos)

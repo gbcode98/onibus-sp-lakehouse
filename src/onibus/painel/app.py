@@ -20,6 +20,7 @@ ATUALIZAR_A_CADA_S = 30
 CENTRO_SP = (-23.55, -46.63)
 TEXTO_SECUNDARIO = "#666666"
 AZUL, LARANJA = "#257de0", "#f47230"  # séries 1 e 2 da paleta categórica
+CINZA_TRAJETO = "#6b6b6b"  # o planejado fica neutro; o que o ônibus fez, em laranja
 BRANCO = [255, 255, 255]
 # Velocidade -> cor da célula no mapa. Rampa sequencial de um só azul: mais escuro =
 # mais lento, que é onde o trânsito trava. Degraus validados como rampa ordinal (o mais
@@ -54,10 +55,14 @@ def _numero(valor: float | None, sufixo: str) -> str:
 
 
 @st.cache_data(ttl=ATUALIZAR_A_CADA_S, show_spinner=False)
-def carregar(consulta: str, horas: int | None = None) -> pd.DataFrame:
-    funcao = getattr(dados, consulta)
-    con = dados.conexao_padrao()
-    return funcao(con) if horas is None else funcao(con, horas)
+def carregar(consulta: str, *argumentos: object) -> pd.DataFrame:
+    return getattr(dados, consulta)(dados.conexao_padrao(), *argumentos)
+
+
+# O GTFS muda pouco: o desenho dos trajetos fica uma hora em cache.
+@st.cache_data(ttl=3600, show_spinner=False)
+def carregar_trajetos(consulta: str, letreiros: tuple[str, ...]) -> pd.DataFrame:
+    return dados.trajetos_planejados(dados.conexao_padrao(), letreiros)
 
 
 # Colunas de cada consulta: com o Trino fora, a seção recebe uma tabela vazia com elas.
@@ -72,6 +77,8 @@ COLUNAS = {
         "horario",
         "velocidade_kmh",
     ],
+    "rastros": ["prefixo", "letreiro", "sentido", "nome_linha", "caminho"],
+    "trajetos_planejados": ["letreiro", "sentido", "nome_linha", "caminho"],
     "velocidade_por_celula": [
         "latitude_celula",
         "longitude_celula",
@@ -112,11 +119,12 @@ COLUNAS = {
 }
 
 
-def tentar(consulta: str, horas: int | None = None) -> pd.DataFrame:
+def tentar(consulta: str, *argumentos: object) -> pd.DataFrame:
     """Os dados da consulta; se ela falha (Trino fora, tabela ainda não criada), um aviso
     e uma tabela vazia."""
+    carregador = carregar_trajetos if consulta == "trajetos_planejados" else carregar
     try:
-        return carregar(consulta, horas)
+        return carregador(consulta, *argumentos)
     except Exception as erro:  # qualquer falha vira aviso no painel
         st.warning(f"Não deu para consultar {consulta}: {erro}")
         return pd.DataFrame(columns=COLUNAS[consulta])
@@ -157,63 +165,156 @@ def indicadores(onibus: pd.DataFrame, linhas: pd.DataFrame, qualidade: pd.DataFr
     )
 
 
-def mapa(onibus: pd.DataFrame, celulas: pd.DataFrame) -> None:
-    camadas = []
-    if not celulas.empty:
-        celulas = dados.celulas_como_quadrados(celulas)
-        celulas["cor"] = celulas["velocidade_media_kmh"].map(cor_da_velocidade)
-        celulas["dica"] = [
-            f"<b>{_numero(v, ' km/h')}</b> em média<br/>{p:.0f}% do tempo parado<br/>"
-            f"{n} ônibus de {ln} linhas"
-            for v, p, n, ln in zip(
-                celulas["velocidade_media_kmh"],
-                celulas["pct_parado"],
-                celulas["veiculos"],
-                celulas["linhas"],
-                strict=True,
-            )
-        ]
-        camadas.append(
-            pdk.Layer(
-                "PolygonLayer",
-                data=celulas[["poligono", "cor", "dica"]],
-                get_polygon="poligono",
-                get_fill_color="cor",
-                get_line_color=BRANCO,
-                line_width_min_pixels=1,
-                stroked=True,
-                pickable=True,
-            )
+def _dica_da_linha(df: pd.DataFrame, complemento: list[str]) -> list[str]:
+    return [
+        f"<b>{html.escape(str(letreiro))}</b> {html.escape(str(nome))}<br/>{extra}"
+        for letreiro, nome, extra in zip(df["letreiro"], df["nome_linha"], complemento, strict=True)
+    ]
+
+
+def _camada_celulas(celulas: pd.DataFrame) -> pdk.Layer:
+    celulas = dados.celulas_como_quadrados(celulas)
+    celulas["cor"] = celulas["velocidade_media_kmh"].map(cor_da_velocidade)
+    celulas["dica"] = [
+        f"<b>{_numero(v, ' km/h')}</b> em média<br/>{p:.0f}% do tempo parado<br/>"
+        f"{n} ônibus de {ln} linhas"
+        for v, p, n, ln in zip(
+            celulas["velocidade_media_kmh"],
+            celulas["pct_parado"],
+            celulas["veiculos"],
+            celulas["linhas"],
+            strict=True,
         )
-    if not onibus.empty:
-        onibus = onibus.copy()
-        onibus["dica"] = [
-            f"<b>{html.escape(str(letreiro))}</b> {html.escape(str(nome))}<br/>"
+    ]
+    return pdk.Layer(
+        "PolygonLayer",
+        id="celulas",
+        data=celulas[["poligono", "cor", "dica"]],
+        get_polygon="poligono",
+        get_fill_color="cor",
+        get_line_color=BRANCO,
+        line_width_min_pixels=1,
+        stroked=True,
+        pickable=True,
+    )
+
+
+def _camada_trajetos(trajetos: pd.DataFrame) -> pdk.Layer:
+    trajetos = trajetos.copy()
+    sentidos = trajetos["sentido"].map({1: "ida", 2: "volta"}).fillna("")
+    trajetos["dica"] = _dica_da_linha(trajetos, [f"trajeto planejado ({s})" for s in sentidos])
+    return pdk.Layer(
+        "PathLayer",
+        id="trajetos",
+        data=trajetos[["caminho", "dica"]],
+        get_path="caminho",
+        get_color=[*rgb(CINZA_TRAJETO), 150],
+        width_min_pixels=3,
+        joint_rounded=True,
+        cap_rounded=True,
+        pickable=True,
+    )
+
+
+def _camada_rastros(rastros: pd.DataFrame) -> pdk.Layer:
+    rastros = rastros.copy()
+    rastros["dica"] = _dica_da_linha(
+        rastros,
+        [
+            f"ônibus {prefixo}: caminho dos últimos {dados.MINUTOS_DE_RASTRO} min"
+            for prefixo in rastros["prefixo"]
+        ],
+    )
+    return pdk.Layer(
+        "PathLayer",
+        id="rastros",
+        data=rastros[["caminho", "dica"]],
+        get_path="caminho",
+        get_color=[*rgb(LARANJA), 170],
+        width_min_pixels=4,
+        joint_rounded=True,
+        cap_rounded=True,
+        pickable=True,
+    )
+
+
+def _camada_onibus(onibus: pd.DataFrame) -> pdk.Layer:
+    onibus = onibus.copy()
+    onibus["dica"] = _dica_da_linha(
+        onibus,
+        [
             f"ônibus {prefixo} às {horario}<br/>{_numero(v, ' km/h')}"
-            for letreiro, nome, prefixo, horario, v in zip(
-                onibus["letreiro"],
-                onibus["nome_linha"],
-                onibus["prefixo"],
-                onibus["horario"],
-                onibus["velocidade_kmh"],
-                strict=True,
+            for prefixo, horario, v in zip(
+                onibus["prefixo"], onibus["horario"], onibus["velocidade_kmh"], strict=True
             )
-        ]
-        camadas.append(
-            pdk.Layer(
-                "ScatterplotLayer",
-                data=onibus[["longitude", "latitude", "dica"]],
-                get_position=["longitude", "latitude"],
-                get_fill_color=rgb(LARANJA),
-                get_line_color=BRANCO,
-                stroked=True,
-                line_width_min_pixels=2,
-                get_radius=40,
-                radius_min_pixels=4,
-                radius_max_pixels=9,
-                pickable=True,
-            )
+        ],
+    )
+    return pdk.Layer(
+        "ScatterplotLayer",
+        id="onibus",
+        data=onibus[["longitude", "latitude", "dica"]],
+        get_position=["longitude", "latitude"],
+        get_fill_color=rgb(LARANJA),
+        get_line_color=BRANCO,
+        stroked=True,
+        line_width_min_pixels=2,
+        get_radius=40,
+        radius_min_pixels=4,
+        radius_max_pixels=9,
+        pickable=True,
+    )
+
+
+def _legenda(com_trajetos: bool, celulas: pd.DataFrame | None) -> None:
+    def linha(cor: str, opacidade: float, texto: str) -> str:
+        return (
+            f'<span style="display:inline-block;width:22px;height:4px;background:{cor};'
+            f'opacity:{opacidade};border-radius:2px;vertical-align:middle"></span>&nbsp;{texto}'
         )
+
+    itens = [
+        f'<span style="display:inline-block;width:10px;height:10px;background:{LARANJA};'
+        'border:2px solid white;border-radius:50%;vertical-align:middle"></span>'
+        "&nbsp;posição atual",
+        linha(LARANJA, 0.7, f"caminho dos últimos {dados.MINUTOS_DE_RASTRO} min"),
+    ]
+    if com_trajetos:
+        itens.append(linha(CINZA_TRAJETO, 0.6, "trajeto planejado (GTFS)"))
+    texto = "&emsp;".join(itens)
+    if celulas is not None:
+        quadrados = " ".join(
+            f'<span style="display:inline-block;width:12px;height:12px;background:{cor};'
+            f'border-radius:2px;vertical-align:middle"></span>&nbsp;{rotulo}&emsp;'
+            for _, cor, rotulo in FAIXAS_VELOCIDADE
+        )
+        texto += (
+            "<br/>Células de ~1 km pela velocidade média (mais escuro = mais lento):"
+            f"&emsp;{quadrados}"
+        )
+    st.markdown(
+        f'<div style="color:{TEXTO_SECUNDARIO};font-size:0.85rem">{texto}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def mapa(
+    onibus: pd.DataFrame,
+    rastros: pd.DataFrame,
+    trajetos: pd.DataFrame,
+    celulas: pd.DataFrame | None,
+    aproximar: bool,
+) -> None:
+    """Camadas, de baixo para cima: células (opcional), trajeto planejado, caminho feito e
+    posição atual."""
+    camadas = []
+    if celulas is not None and not celulas.empty:
+        camadas.append(_camada_celulas(celulas))
+    if not trajetos.empty:
+        camadas.append(_camada_trajetos(trajetos))
+    if not rastros.empty:
+        camadas.append(_camada_rastros(rastros))
+    if not onibus.empty:
+        camadas.append(_camada_onibus(onibus))
     lat, lon = (
         (onibus["latitude"].median(), onibus["longitude"].median())
         if not onibus.empty
@@ -222,26 +323,16 @@ def mapa(onibus: pd.DataFrame, celulas: pd.DataFrame) -> None:
     st.pydeck_chart(
         pdk.Deck(
             layers=camadas,
-            initial_view_state=pdk.ViewState(latitude=lat, longitude=lon, zoom=11),
+            initial_view_state=pdk.ViewState(
+                latitude=lat, longitude=lon, zoom=12.5 if aproximar else 11
+            ),
             # Mapa base gratuito da Carto (OpenStreetMap), sem chave.
             map_style=pdk.map_styles.CARTO_LIGHT,
             tooltip={"html": "{dica}"},
         ),
-        height=520,
+        height=560,
     )
-    quadrados = " ".join(
-        f'<span style="display:inline-block;width:12px;height:12px;background:{cor};'
-        f'border-radius:2px;vertical-align:middle"></span>&nbsp;{rotulo}&emsp;'
-        for _, cor, rotulo in FAIXAS_VELOCIDADE
-    )
-    st.markdown(
-        f'<div style="color:{TEXTO_SECUNDARIO};font-size:0.85rem">'
-        f"Células de ~1 km pela velocidade média (mais escuro = mais lento):&emsp;{quadrados}"
-        f'<br/><span style="display:inline-block;width:10px;height:10px;background:{LARANJA};'
-        f'border:2px solid white;border-radius:50%;vertical-align:middle"></span>'
-        "&nbsp;última posição de cada ônibus</div>",
-        unsafe_allow_html=True,
-    )
+    _legenda(not trajetos.empty, celulas)
 
 
 def grafico_linhas_lentas(linhas: pd.DataFrame) -> None:
@@ -368,14 +459,14 @@ def grafico_qualidade(qualidade: pd.DataFrame) -> None:
 
 @st.fragment(run_every=ATUALIZAR_A_CADA_S)
 def painel() -> None:
-    filtro_janela, filtro_linhas = st.columns([1, 3])
+    filtro_janela, filtro_linhas, filtro_camada = st.columns([1, 3, 1], vertical_alignment="bottom")
     rotulo = filtro_janela.segmented_control(
         "Últimas", list(dados.JANELAS), default="1 hora", required=True, key="janela"
     )
     horas = dados.JANELAS[rotulo]
 
     onibus = tentar("onibus_agora")
-    celulas = tentar("velocidade_por_celula", horas)
+    rastros = tentar("rastros")
     linhas = tentar("velocidade_por_linha", horas)
     intervalos = tentar("intervalos_por_linha", horas)
     qualidade = tentar("qualidade_por_hora")
@@ -384,15 +475,38 @@ def painel() -> None:
     escolhidas = filtro_linhas.multiselect(
         "Linhas", opcoes, placeholder="Todas as linhas", key="linhas"
     )
+    com_celulas = filtro_camada.toggle(
+        "Velocidade por região",
+        key="celulas",
+        help="Pinta o mapa em células de ~1 km pela velocidade média da janela escolhida "
+        "(cidade inteira, sem o filtro de linhas).",
+    )
     onibus = dados.filtrar_linhas(onibus, escolhidas)
+    rastros = dados.filtrar_linhas(rastros, escolhidas)
     linhas = dados.filtrar_linhas(linhas, escolhidas)
     intervalos = dados.filtrar_linhas(intervalos, escolhidas)
 
+    # Trajeto planejado das linhas no mapa, se forem poucas; senão, só das escolhidas.
+    no_mapa = sorted(set(escolhidas) or set(onibus["letreiro"]) - {"?"})
+    trajetos = (
+        tentar("trajetos_planejados", tuple(no_mapa))
+        if 0 < len(no_mapa) <= dados.LIMITE_DE_TRAJETOS
+        else pd.DataFrame(columns=COLUNAS["trajetos_planejados"])
+    )
+    celulas = tentar("velocidade_por_celula", horas) if com_celulas else None
+
     indicadores(onibus, linhas, qualidade)
+    legenda = []
     if not onibus.empty:
-        st.caption(f"Posição mais recente às {onibus['horario'].max()} (horário de Brasília).")
-    # O mapa mostra a cidade inteira por célula; o filtro de linhas vale para os ônibus.
-    mapa(onibus, celulas)
+        legenda.append(f"Posição mais recente às {onibus['horario'].max()} (horário de Brasília).")
+    if len(no_mapa) > dados.LIMITE_DE_TRAJETOS:
+        legenda.append(
+            f"Escolha até {dados.LIMITE_DE_TRAJETOS} linhas no filtro para ver o trajeto "
+            "planejado delas."
+        )
+    if legenda:
+        st.caption(" ".join(legenda))
+    mapa(onibus, rastros, trajetos, celulas, aproximar=bool(escolhidas))
 
     esquerda, direita = st.columns(2)
     with esquerda:

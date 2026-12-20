@@ -2,13 +2,15 @@
 
 As janelas ("última hora", "últimas 3 horas"...) contam a partir do dado mais recente de
 cada tabela, e não do relógio: o painel mostra algo útil mesmo com a pipeline parada ou
-reproduzindo uma gravação. Nenhum texto digitado no painel entra no SQL; o filtro de
-linhas é aplicado depois, no pandas.
+reproduzindo uma gravação. Nenhum texto digitado no painel entra no SQL: o filtro de
+linhas é aplicado depois, no pandas, e os letreiros que buscam o trajeto planejado só
+entram se tiverem o formato de letreiro da SPTrans.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from contextlib import closing
 from typing import Protocol
 
@@ -18,6 +20,12 @@ FUSO = "America/Sao_Paulo"
 # Rótulo -> horas. A janela vira número no SQL só a partir daqui.
 JANELAS = {"1 hora": 1, "3 horas": 3, "24 horas": 24}
 MINUTOS_AO_VIVO = 5
+MINUTOS_DE_RASTRO = 10  # o caminho de cada ônibus no mapa
+# Acima disso, o trajeto planejado só aparece para as linhas escolhidas no filtro: o
+# desenho de cada trajeto tem centenas de pontos.
+LIMITE_DE_TRAJETOS = 20
+# Formato dos letreiros da SPTrans (8000-10, 917H-10). Só o que casa com ele entra no SQL.
+_LETREIRO = re.compile(r"[0-9A-Z]{1,8}-[0-9]{1,3}")
 # Linhas com menos deslocamentos que isso na janela ficam fora dos rankings: poucos
 # trechos dão uma média instável.
 DESLOCAMENTOS_MINIMOS = 3
@@ -90,6 +98,53 @@ def onibus_agora(con: Conexao) -> pd.DataFrame:
         LEFT JOIN intermediario.int_deslocamentos AS d
             ON d.prefixo = r.prefixo AND d.posicao_em = r.posicao_em
         WHERE r.ordem = 1
+        """
+    )
+
+
+def rastros(con: Conexao) -> pd.DataFrame:
+    """Caminho de cada ônibus nos minutos mais recentes: as posições em ordem, [lon, lat]."""
+    return con.consultar(
+        f"""
+        SELECT
+            prefixo,
+            max_by(coalesce(letreiro, '?'), posicao_em) AS letreiro,
+            max_by(sentido, posicao_em) AS sentido,
+            max_by(coalesce(nome_linha, 'linha fora do GTFS'), posicao_em) AS nome_linha,
+            array_agg(ARRAY[round(longitude, 5), round(latitude, 5)] ORDER BY posicao_em)
+                AS caminho
+        FROM silver.posicoes
+        WHERE posicao_em > (SELECT max(posicao_em) FROM silver.posicoes)
+            - INTERVAL '{MINUTOS_DE_RASTRO}' MINUTE
+        GROUP BY prefixo
+        HAVING count(*) >= 2
+        """
+    )
+
+
+def trajetos_planejados(con: Conexao, letreiros: tuple[str, ...]) -> pd.DataFrame:
+    """Desenho do trajeto de cada linha e sentido no GTFS, para os letreiros pedidos."""
+    validos = sorted({letreiro for letreiro in letreiros if _LETREIRO.fullmatch(letreiro)})
+    if not validos:
+        return pd.DataFrame(columns=["letreiro", "sentido", "nome_linha", "caminho"])
+    lista = ", ".join(f"'{letreiro}'" for letreiro in validos)
+    return con.consultar(
+        f"""
+        WITH linhas AS (
+            SELECT letreiro, sentido, max(nome) AS nome_linha, min(shape_id) AS shape_id
+            FROM silver.linhas
+            WHERE letreiro IN ({lista}) AND shape_id IS NOT NULL
+            GROUP BY letreiro, sentido
+        )
+        SELECT
+            l.letreiro,
+            l.sentido,
+            l.nome_linha,
+            array_agg(ARRAY[round(t.longitude, 5), round(t.latitude, 5)] ORDER BY t.sequencia)
+                AS caminho
+        FROM linhas AS l
+        JOIN silver.trajetos AS t ON t.shape_id = l.shape_id
+        GROUP BY l.letreiro, l.sentido, l.nome_linha
         """
     )
 

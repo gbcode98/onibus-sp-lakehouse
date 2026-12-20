@@ -35,6 +35,36 @@ def _onibus() -> pd.DataFrame:
     )
 
 
+def _rastros() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "prefixo": [90101, 90301],
+            "letreiro": ["8000-10", "917H-10"],
+            "sentido": [1, 1],
+            "nome_linha": ["Term. Lapa - Pça. Ramos", "Term. Pirituba - Metrô Vl. Mariana"],
+            "caminho": [
+                [[-46.702, -23.522], [-46.701, -23.521], [-46.70, -23.52]],
+                [[-46.722, -23.541], [-46.72, -23.54]],
+            ],
+        }
+    )
+
+
+def _trajetos() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "letreiro": ["8000-10", "8000-10", "917H-10"],
+            "sentido": [1, 2, 1],
+            "nome_linha": ["Term. Lapa", "Term. Lapa", "Term. Pirituba"],
+            "caminho": [
+                [[-46.71, -23.53], [-46.70, -23.52], [-46.69, -23.51]],
+                [[-46.69, -23.51], [-46.70, -23.52], [-46.71, -23.53]],
+                [[-46.73, -23.55], [-46.72, -23.54]],
+            ],
+        }
+    )
+
+
 def _celulas() -> pd.DataFrame:
     return pd.DataFrame(
         {
@@ -95,12 +125,15 @@ def _qualidade() -> pd.DataFrame:
 class ConexaoFalsa:
     """Responde pela tabela citada no SQL e guarda o que foi consultado."""
 
+    # Na ordem: a primeira marca encontrada no SQL decide a resposta.
     RESPOSTAS = {
-        "silver.posicoes": _onibus,
-        "gold.velocidade_grade_hora": _celulas,
-        "gold.velocidade_linha_hora": _linhas,
-        "gold.headway_linha_hora": _intervalos,
-        "gold.qualidade_hora": _qualidade,
+        "JOIN silver.trajetos": _trajetos,
+        "AS caminho": _rastros,
+        "FROM silver.posicoes": _onibus,
+        "FROM gold.velocidade_grade_hora": _celulas,
+        "FROM gold.velocidade_linha_hora": _linhas,
+        "FROM gold.headway_linha_hora": _intervalos,
+        "FROM gold.qualidade_hora": _qualidade,
     }
 
     def __init__(self) -> None:
@@ -108,8 +141,8 @@ class ConexaoFalsa:
 
     def consultar(self, sql: str) -> pd.DataFrame:
         self.consultas.append(sql)
-        for tabela, resposta in self.RESPOSTAS.items():
-            if f"FROM {tabela}" in sql:
+        for marca, resposta in self.RESPOSTAS.items():
+            if marca in sql:
                 return resposta()
         raise AssertionError(f"consulta inesperada: {sql}")
 
@@ -140,6 +173,35 @@ def test_onibus_agora_pega_a_ultima_posicao_de_cada_um():
     assert "PARTITION BY prefixo ORDER BY posicao_em DESC" in sql
     assert f"INTERVAL '{dados.MINUTOS_AO_VIVO}' MINUTE" in sql
     assert "r.ordem = 1" in sql
+
+
+def test_rastro_junta_as_posicoes_recentes_de_cada_onibus_em_ordem():
+    con = ConexaoFalsa()
+    dados.rastros(con)
+
+    sql = con.consultas[0]
+    assert "ORDER BY posicao_em)" in sql and "AS caminho" in sql
+    assert f"INTERVAL '{dados.MINUTOS_DE_RASTRO}' MINUTE" in sql
+    assert "GROUP BY prefixo" in sql
+    assert "HAVING count(*) >= 2" in sql
+
+
+def test_trajeto_planejado_busca_so_letreiros_validos():
+    con = ConexaoFalsa()
+    dados.trajetos_planejados(con, ("917H-10", "8000-10", "?", "x'); DROP TABLE y; --"))
+
+    [sql] = con.consultas
+    assert "letreiro IN ('8000-10', '917H-10')" in sql
+    assert "DROP" not in sql
+    assert "ORDER BY t.sequencia" in sql
+
+
+def test_trajeto_planejado_sem_letreiro_valido_nem_consulta():
+    con = ConexaoFalsa()
+    vazio = dados.trajetos_planejados(con, ("?", "abc"))
+
+    assert con.consultas == []
+    assert vazio.empty and "caminho" in vazio.columns
 
 
 def test_trino_devolve_dataframe_com_os_nomes_das_colunas(monkeypatch):
@@ -254,9 +316,10 @@ def _metricas(at: AppTest) -> dict[str, str]:
     return {m.label: m.value for m in at.metric}
 
 
-def _mapa(at: AppTest) -> dict:
+def _camadas(at: AppTest) -> dict[str, dict]:
+    """Camadas do mapa pelo id."""
     [mapa] = at.get("deck_gl_json_chart")
-    return json.loads(mapa.proto.json)
+    return {c["id"]: c for c in json.loads(mapa.proto.json)["layers"]}
 
 
 def test_pagina_mostra_indicadores_mapa_e_graficos(pagina):
@@ -270,18 +333,48 @@ def test_pagina_mostra_indicadores_mapa_e_graficos(pagina):
         "Tempo parado": "35,0%",
         "Atraso do GPS": "9,5 s",
     }
-    camadas = {c["@@type"]: c for c in _mapa(at)["layers"]}
-    assert set(camadas) == {"PolygonLayer", "ScatterplotLayer"}
-    assert len(camadas["ScatterplotLayer"]["data"]) == 2
-    # A célula a 8 km/h fica na faixa mais escura; a de 27,5 km/h, na mais clara.
-    cores = [c["cor"] for c in camadas["PolygonLayer"]["data"]]
-    assert cores == [[14, 61, 126, 190], [132, 185, 243, 190]]
+    # Sem as células (desligadas por padrão): trajeto planejado, caminho feito e posição.
+    camadas = _camadas(at)
+    assert list(camadas) == ["trajetos", "rastros", "onibus"]
+    assert camadas["trajetos"]["@@type"] == "PathLayer"
+    assert len(camadas["trajetos"]["data"]) == 3
+    assert len(camadas["rastros"]["data"]) == 2
+    assert camadas["rastros"]["data"][0]["caminho"][-1] == [-46.70, -23.52]
+    assert len(camadas["onibus"]["data"]) == 2
+    # Os trajetos buscados são os das linhas que estão no mapa.
+    [sql] = [c for c in dados.conexao_padrao().consultas if "silver.trajetos" in c]
+    assert "letreiro IN ('8000-10', '917H-10')" in sql
+    assert not any("velocidade_grade_hora" in c for c in dados.conexao_padrao().consultas)
     assert [s.value for s in at.subheader] == [
         "Linhas mais lentas",
         "Intervalo entre ônibus",
         "Saúde dos dados nas últimas 24 horas",
     ]
     assert len(at.get("vega_lite_chart")) == 3
+
+
+def test_camada_de_velocidade_por_regiao(pagina):
+    at = pagina.run()
+    at.toggle(key="celulas").set_value(True).run()
+
+    assert not at.exception
+    camadas = _camadas(at)
+    assert list(camadas) == ["celulas", "trajetos", "rastros", "onibus"]
+    # A célula a 8 km/h fica na faixa mais escura; a de 27,5 km/h, na mais clara.
+    cores = [c["cor"] for c in camadas["celulas"]["data"]]
+    assert cores == [[14, 61, 126, 190], [132, 185, 243, 190]]
+
+
+def test_muitas_linhas_no_mapa_pedem_o_filtro_para_o_trajeto(pagina, monkeypatch):
+    monkeypatch.setattr(dados, "LIMITE_DE_TRAJETOS", 1)
+    at = pagina.run()
+
+    assert not at.exception
+    assert "trajetos" not in _camadas(at)
+    assert any("Escolha até 1 linhas" in c.value for c in at.caption)
+
+    at.multiselect(key="linhas").set_value(["917H-10"]).run()
+    assert "trajetos" in _camadas(at)
 
 
 def test_filtro_de_linha_vale_para_onibus_e_indicadores(pagina):
@@ -292,7 +385,11 @@ def test_filtro_de_linha_vale_para_onibus_e_indicadores(pagina):
     metricas = _metricas(at)
     assert metricas["Ônibus no mapa"] == "1"
     assert metricas["Velocidade média"] == "30,0 km/h"
-    assert len({c["@@type"]: c for c in _mapa(at)["layers"]}["ScatterplotLayer"]["data"]) == 1
+    camadas = _camadas(at)
+    assert len(camadas["onibus"]["data"]) == 1
+    assert len(camadas["rastros"]["data"]) == 1
+    ultima = [c for c in dados.conexao_padrao().consultas if "silver.trajetos" in c][-1]
+    assert "letreiro IN ('917H-10')" in ultima
 
 
 def test_janela_muda_a_consulta(pagina):
