@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime
 
 import dagster as dg
 from dagster_dbt import DbtCliResource
@@ -48,18 +49,40 @@ atualizar_gold = dg.define_asset_job(
     tags=TAG_ESCRITA,
 )
 
+EM_ANDAMENTO = [
+    dg.DagsterRunStatus.QUEUED,
+    dg.DagsterRunStatus.NOT_STARTED,
+    dg.DagsterRunStatus.STARTING,
+    dg.DagsterRunStatus.STARTED,
+]
+
+
+def em_andamento(instancia: dg.DagsterInstance, job: str) -> bool:
+    filtro = dg.RunsFilter(job_name=job, statuses=EM_ANDAMENTO)
+    return bool(instancia.get_runs(filters=filtro, limit=1))
+
+
+@dg.schedule(
+    name="gold_a_cada_15_min",
+    job=atualizar_gold,
+    cron_schedule="*/15 * * * *",
+    execution_timezone=FUSO,
+    default_status=STATUS,
+)
+def gold_a_cada_15_min(context: dg.ScheduleEvaluationContext):
+    # Com uma gold ainda na fila ou rodando (manutenção longa, dbt demorado), a próxima
+    # não entra: senão a fila acumula execuções que só repetem o mesmo trabalho.
+    if em_andamento(context.instance, atualizar_gold.name):
+        return dg.SkipReason("a atualização anterior da gold ainda não terminou")
+    return dg.RunRequest()
+
+
 agendas = [
+    gold_a_cada_15_min,
     dg.ScheduleDefinition(
         name="gtfs_diario",
         job=carregar_gtfs,
         cron_schedule="0 4 * * *",
-        execution_timezone=FUSO,
-        default_status=STATUS,
-    ),
-    dg.ScheduleDefinition(
-        name="gold_a_cada_15_min",
-        job=atualizar_gold,
-        cron_schedule="*/15 * * * *",
         execution_timezone=FUSO,
         default_status=STATUS,
     ),
@@ -85,7 +108,11 @@ def gtfs_carga_inicial(context: dg.SensorEvaluationContext, catalogo: CatalogoIc
     try:
         catalogo.carregar().load_table(f"silver.{TABELAS_GTFS[0]}")
     except NoSuchTableError:
-        return dg.RunRequest(run_key="carga-inicial")
+        if em_andamento(context.instance, carregar_gtfs.name):
+            return dg.SkipReason("carga do GTFS em andamento")
+        # A chave muda a cada hora: se o download falhar (rede, espelho fora do ar), uma
+        # nova tentativa sai na hora seguinte, em vez de esperar a agenda das 4h.
+        return dg.RunRequest(run_key=f"carga-inicial-{datetime.now(UTC):%Y%m%d%H}")
     except Exception as erro:  # catálogo ainda subindo
         return dg.SkipReason(f"Catálogo indisponível: {erro}")
     return dg.SkipReason("GTFS já carregado")
