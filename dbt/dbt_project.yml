@@ -7,6 +7,10 @@ macro-paths: ["macros"]
 test-paths: ["tests"]
 clean-targets: ["target", "logs"]
 
+flags:
+  # Comportamento novo do dbt-trino: valida o certificado quando a conexão for HTTPS.
+  require_certificate_validation: true
+
 vars:
   fuso: America/Sao_Paulo
   # Deslocamento acima disso é salto de GPS, não velocidade real.

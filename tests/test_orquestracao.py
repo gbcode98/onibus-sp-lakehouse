@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -36,6 +39,40 @@ def test_agendas_no_fuso_de_sao_paulo():
         "manutencao_diaria": "30 3 * * *",
     }
     assert {agenda.execution_timezone for agenda in agendas.values()} == {"America/Sao_Paulo"}
+
+
+def test_agendas_pedem_o_job_certo():
+    esperado = {
+        "gtfs_diario": "carregar_gtfs",
+        "gold_a_cada_15_min": "atualizar_gold",
+        "manutencao_diaria": "manutencao_iceberg",
+    }
+    for agenda in defs.schedules:
+        contexto = dg.build_schedule_context(
+            scheduled_execution_time=datetime(2026, 12, 21, 4, 0, tzinfo=UTC)
+        )
+        resultado = agenda.evaluate_tick(contexto)
+        assert len(resultado.run_requests) == 1
+        assert agenda.job_name == esperado[agenda.name]
+
+
+@pytest.mark.parametrize(
+    ("valor", "esperado"), [(None, "RUNNING"), ("true", "RUNNING"), ("false", "STOPPED")]
+)
+def test_automacoes_ligadas_por_variavel_de_ambiente(valor, esperado):
+    """O status padrão é lido na importação: cada caso roda num processo novo."""
+    ambiente = {k: v for k, v in os.environ.items() if k != "AUTOMACOES_ATIVAS"}
+    if valor is not None:
+        ambiente["AUTOMACOES_ATIVAS"] = valor
+    codigo = (
+        "from onibus.orquestracao import defs\n"
+        "print(sorted({a.default_status.value for a in defs.schedules}"
+        " | {s.default_status.value for s in defs.sensors}))"
+    )
+    saida = subprocess.run(
+        [sys.executable, "-c", codigo], env=ambiente, capture_output=True, text=True, check=True
+    ).stdout
+    assert saida.strip().splitlines()[-1] == str([esperado])
 
 
 def test_linhagem_liga_gtfs_streaming_e_dbt():
@@ -118,10 +155,15 @@ def test_manutencao_compacta_e_expira_so_tabelas_existentes():
         run_config={"ops": {"manter_tabelas": {"config": {"retencao": "7d"}}}},
     )
     assert resultado.success
-    assert resultado.output_for_node("manter_tabelas") == {
+    esperado = {
         "bronze.posicoes": {"arquivos_antes": 4, "arquivos_depois": 1},
         "silver.posicoes": {"arquivos_antes": 4, "arquivos_depois": 1},
     }
+    assert resultado.output_for_node("manter_tabelas") == esperado
+    [saida] = [e for e in resultado.all_node_events if e.event_type_value == "STEP_OUTPUT"]
+    # O teste ponta a ponta lê estes números pela API do Dagster (scripts/dagster_ci.py).
+    metadados = saida.event_specific_data.metadata
+    assert metadados["arquivos"].value == esperado
     alteracoes = [c for c in COMANDOS if c.startswith("ALTER TABLE")]
     assert len(alteracoes) == 6
     assert (

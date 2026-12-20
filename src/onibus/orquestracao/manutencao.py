@@ -63,8 +63,11 @@ def manter_tabelas(
     return dg.Output(
         resultado,
         metadata={
-            f"{tabela}": f"{n['arquivos_antes']} -> {n['arquivos_depois']} arquivos"
-            for tabela, n in resultado.items()
+            "arquivos": dg.MetadataValue.json(resultado),
+            **{
+                tabela: f"{n['arquivos_antes']} -> {n['arquivos_depois']} arquivos"
+                for tabela, n in resultado.items()
+            },
         },
     )
 

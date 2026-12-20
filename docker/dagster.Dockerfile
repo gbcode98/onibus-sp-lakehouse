@@ -7,6 +7,10 @@ ENV PYTHONUNBUFFERED=1 \
     DBT_PROJECT_DIR=/app/dbt \
     DBT_PROFILES_DIR=/app/dbt \
     DBT_SEND_ANONYMOUS_USAGE_STATS=false
+# Os mesmos valores do compose: com o perfil igual ao do build, o dbt aproveita o
+# parse incremental (partial_parse) em vez de reler o projeto a cada execução.
+ENV TRINO_HOST=trino \
+    TRINO_PORT=8080
 
 RUN useradd --create-home dagster
 WORKDIR /app
