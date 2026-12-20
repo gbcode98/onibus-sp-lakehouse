@@ -1,6 +1,18 @@
 -- Passagens de cada ônibus pelo ponto de controle do seu trajeto.
 -- Uma "visita" é uma sequência de posições dentro do raio; a passagem é o momento de
 -- maior aproximação. Se o mesmo ônibus volta depois de 20 min, é outra passagem.
+-- Incremental: recalcula as passagens da janela de reprocessamento. As posições começam
+-- 30 min antes da janela, para a visita que estiver em andamento no início dela ficar inteira.
+{{
+    config(
+        materialized='incremental',
+        incremental_strategy='substituir_periodo',
+        views_enabled=false,
+        meta={'coluna_periodo': 'passagem_em'},
+        properties={'partitioning': "ARRAY['day(passagem_em)']"},
+    )
+}}
+
 with proximas as (
     select
         p.prefixo,
@@ -14,10 +26,12 @@ with proximas as (
     from {{ ref('stg_posicoes') }} as p
     inner join {{ ref('int_pontos_controle') }} as c
         on p.shape_id = c.shape_id
-    where p.posicao_em >= current_timestamp - interval '{{ var("dias_headway") }}' day
-      -- Pré-filtro barato antes da distância exata: 0,005° ≈ 550 m.
-      and abs(p.latitude - c.latitude) < 0.005
+    -- Pré-filtro barato antes da distância exata: 0,005° ≈ 550 m.
+    where abs(p.latitude - c.latitude) < 0.005
       and abs(p.longitude - c.longitude) < 0.005
+    {% if is_incremental() %}
+      and p.posicao_em >= {{ inicio_da_janela('passagem_em', this) }} - interval '30' minute
+    {% endif %}
 ),
 
 no_raio as (
@@ -45,6 +59,17 @@ visitas as (
             partition by prefixo, shape_id order by posicao_em rows unbounded preceding
         ) as visita
     from marcadas
+),
+
+ordenadas as (
+    select
+        *,
+        -- Empate na distância (mesma coordenada repetida): vale a posição mais antiga.
+        row_number() over (
+            partition by prefixo, shape_id, visita order by distancia_m, posicao_em
+        ) as ordem,
+        count(*) over (partition by prefixo, shape_id, visita) as posicoes_no_raio
+    from visitas
 )
 
 select
@@ -53,8 +78,11 @@ select
     sentido,
     trip_id,
     shape_id,
-    min_by(posicao_em, distancia_m) as passagem_em,
-    round(min(distancia_m), 1) as distancia_minima_m,
-    count(*) as posicoes_no_raio
-from visitas
-group by prefixo, letreiro, sentido, trip_id, shape_id, visita
+    posicao_em as passagem_em,
+    round(distancia_m, 1) as distancia_minima_m,
+    posicoes_no_raio
+from ordenadas
+where ordem = 1
+{% if is_incremental() %}
+  and posicao_em >= {{ inicio_da_janela('passagem_em', this) }}
+{% endif %}

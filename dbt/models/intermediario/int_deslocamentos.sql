@@ -1,6 +1,7 @@
 -- Cada linha é o trecho que um ônibus percorreu entre duas posições seguidas de GPS.
--- Incremental: a cada execução, só as posições novas (com 30 min de folga para que cada
--- veículo tenha a posição anterior) são processadas e mescladas pela chave.
+-- Incremental: a cada execução, reprocessa a janela de reprocessamento (mais que o atraso
+-- máximo aceito pela silver, para incluir as posições que chegam atrasadas) e mescla pela
+-- chave. Cada veículo tem a posição anterior dentro da janela.
 {{
     config(
         materialized='incremental',
@@ -16,7 +17,7 @@ with posicoes as (
     from {{ ref('stg_posicoes') }}
     where linha_no_gtfs
     {% if is_incremental() %}
-        and posicao_em >= (select max(posicao_em) - interval '30' minute from {{ this }})
+        and posicao_em >= {{ inicio_da_janela('posicao_em', this) }}
     {% endif %}
 ),
 

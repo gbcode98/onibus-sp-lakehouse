@@ -2,7 +2,8 @@ models:
   - name: int_deslocamentos
     description: >
       Trecho percorrido por um ônibus entre duas posições seguidas de GPS da mesma viagem,
-      com distância (fórmula do grande círculo) e velocidade. Incremental por merge.
+      com distância (fórmula do grande círculo) e velocidade. Incremental por merge, com a
+      janela de reprocessamento (`janela_reprocessamento_min`).
     data_tests:
       - unique:
           arguments:
@@ -22,7 +23,13 @@ models:
         data_tests: [unique, not_null]
 
   - name: int_passagens
-    description: Momentos em que cada ônibus passou pelo ponto de controle do seu trajeto.
+    description: >
+      Momentos em que cada ônibus passou pelo ponto de controle do seu trajeto. Incremental:
+      a janela de reprocessamento é recalculada e substituída a cada execução.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "prefixo || '|' || shape_id || '|' || cast(passagem_em as varchar)"
     columns:
       - name: passagem_em
         data_tests: [not_null]
@@ -59,8 +66,8 @@ unit_tests:
       B fica a 111 m uma vez. C chega a 445 m: fora do raio de 300 m.
     model: int_passagens
     overrides:
-      vars:
-        dias_headway: 36500
+      macros:
+        is_incremental: false
     given:
       - input: ref('int_pontos_controle')
         rows:
@@ -79,3 +86,58 @@ unit_tests:
         - {prefixo: "A", passagem_em: "2026-12-19 12:00:30 UTC", posicoes_no_raio: 3}
         - {prefixo: "A", passagem_em: "2026-12-19 12:40:00 UTC", posicoes_no_raio: 1}
         - {prefixo: "B", passagem_em: "2026-12-19 12:10:30 UTC", posicoes_no_raio: 1}
+
+  - name: deslocamento_com_posicao_atrasada
+    description: >
+      Incremental. A tabela já vai até 13:00 e a janela começa às 11:00 (13:00 - 70 min, no
+      início da hora). As posições de 12:05, que chegaram com 55 min de atraso, viram
+      deslocamento. As de 10:30, fora da janela, não são reprocessadas.
+    model: int_deslocamentos
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        # Em SQL: no primeiro build a tabela ainda não existe para o dbt ler os tipos.
+        format: sql
+        rows: |
+          select timestamp '2026-12-19 13:00:00 UTC' as posicao_em
+      - input: ref('stg_posicoes')
+        rows:
+          - {prefixo: "A", posicao_em: "2026-12-19 12:05:00 UTC", trip_id: "T-0", latitude: -23.500000, longitude: -46.6, linha_no_gtfs: true}
+          - {prefixo: "A", posicao_em: "2026-12-19 12:05:30 UTC", trip_id: "T-0", latitude: -23.498651, longitude: -46.6, linha_no_gtfs: true}
+          - {prefixo: "B", posicao_em: "2026-12-19 10:30:00 UTC", trip_id: "T-0", latitude: -23.500000, longitude: -46.6, linha_no_gtfs: true}
+          - {prefixo: "B", posicao_em: "2026-12-19 10:30:30 UTC", trip_id: "T-0", latitude: -23.498651, longitude: -46.6, linha_no_gtfs: true}
+    expect:
+      rows:
+        - {prefixo: "A", posicao_em: "2026-12-19 12:05:30 UTC", velocidade_kmh: 18.0}
+
+  - name: passagens_da_janela
+    description: >
+      Incremental. A janela começa às 13:00 e as posições, às 12:30. A visita de A começa
+      antes da janela e termina nela: fica inteira (2 posições). A passagem de B, às 12:40,
+      já estava gravada. C repete a mesma distância duas vezes: vale a posição mais antiga.
+    model: int_passagens
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        # Em SQL: no primeiro build a tabela ainda não existe para o dbt ler os tipos.
+        format: sql
+        rows: |
+          select timestamp '2026-12-19 15:00:00 UTC' as passagem_em
+      - input: ref('int_pontos_controle')
+        rows:
+          - {shape_id: "S", latitude: -23.5, longitude: -46.6}
+      - input: ref('stg_posicoes')
+        rows:
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:55:00 UTC", latitude: -23.5003, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 13:01:00 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "B", shape_id: "S", posicao_em: "2026-12-19 12:40:00 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "C", shape_id: "S", posicao_em: "2026-12-19 13:10:00 UTC", latitude: -23.5003, longitude: -46.6}
+          - {prefixo: "C", shape_id: "S", posicao_em: "2026-12-19 13:10:30 UTC", latitude: -23.4997, longitude: -46.6}
+    expect:
+      rows:
+        - {prefixo: "A", passagem_em: "2026-12-19 13:01:00 UTC", posicoes_no_raio: 2}
+        - {prefixo: "C", passagem_em: "2026-12-19 13:10:00 UTC", posicoes_no_raio: 2}
