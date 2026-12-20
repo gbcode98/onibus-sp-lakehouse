@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import gzip
 import json
+import logging
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +18,8 @@ from typing import IO, Any, Protocol
 from onibus.sptrans import ClienteOlhoVivo, instante_utc
 
 Captura = tuple[datetime, dict[str, Any]]
+
+log = logging.getLogger(__name__)
 
 
 def agora() -> datetime:
@@ -98,11 +101,24 @@ def _abrir(caminho: Path, modo: str) -> IO[str]:
 
 
 def ler_gravacao(caminho: Path | str) -> Iterator[Captura]:
+    """Lê as capturas. Uma gravação interrompida (``.gz`` sem o final, última linha pela
+    metade) não se perde: fica o que foi lido até ali, com um aviso."""
     with _abrir(Path(caminho), "r") as arquivo:
-        for linha in arquivo:
-            if linha.strip():
-                registro = json.loads(linha)
-                yield datetime.fromisoformat(registro["capturado_em"]), registro["resposta"]
+        numero = 0
+        try:
+            for numero, linha in enumerate(arquivo, start=1):
+                if not linha.strip():
+                    continue
+                try:
+                    registro = json.loads(linha)
+                    captura = datetime.fromisoformat(registro["capturado_em"])
+                    resposta = registro["resposta"]
+                except (ValueError, KeyError, TypeError):
+                    log.warning("%s: linha %d incompleta ou inválida, ignorada", caminho, numero)
+                    continue
+                yield captura, resposta
+        except EOFError:
+            log.warning("%s termina no meio (gravação interrompida?): uso o que foi lido", caminho)
 
 
 def anexar_captura(arquivo: IO[str], capturado_em: datetime, resposta: dict[str, Any]) -> None:

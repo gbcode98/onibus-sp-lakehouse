@@ -44,10 +44,13 @@ class Produtor:
         self._ultima_posicao: dict[str, str | None] = {}
         self.falhas_entrega = 0
 
-    def _ao_entregar(self, erro: Any, _mensagem: Any) -> None:
+    def _ao_entregar(self, erro: Any, mensagem: Any) -> None:
         if erro is not None:
             self.falhas_entrega += 1
             log.error("Falha ao entregar mensagem: %s", erro)
+            # Esquece a posição desse ônibus: na próxima captura ela é enviada de novo.
+            if (chave := mensagem.key()) is not None:
+                self._ultima_posicao.pop(chave.decode(), None)
 
     def ciclo(self) -> int:
         capturado_em, resposta = self._fonte.capturar()
@@ -60,7 +63,8 @@ class Produtor:
                 continue
             if self._deduplicar and self._ultima_posicao.get(prefixo) == evento["posicao_em"]:
                 continue
-            self._ultima_posicao[prefixo] = evento["posicao_em"]
+            # Se o produce falhar (fila local cheia com o Redpanda fora), a posição não fica
+            # marcada como enviada; se a entrega falhar depois, _ao_entregar desmarca.
             self._kafka.produce(
                 self._topico,
                 value=json.dumps(evento, ensure_ascii=False).encode(),
@@ -68,16 +72,18 @@ class Produtor:
                 timestamp=timestamp_ms,
                 on_delivery=self._ao_entregar,
             )
+            self._ultima_posicao[prefixo] = evento["posicao_em"]
             self._kafka.poll(0)
             enviados += 1
         pendentes = self._kafka.flush(30)
         if pendentes:
             log.warning("%d mensagens ainda na fila após o flush", pendentes)
         log.info(
-            "Captura %s: %d veículos, %d eventos novos publicados",
+            "Captura %s: %d veículos, %d eventos novos publicados (%d falhas de entrega até agora)",
             capturado_em.isoformat(timespec="seconds"),
             len(eventos),
             enviados,
+            self.falhas_entrega,
         )
         return enviados
 
