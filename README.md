@@ -9,6 +9,7 @@ Lakehouse de streaming feito com ferramentas open source. Ele recebe a posição
 3. Um job de **Spark Structured Streaming** lê o mesmo tópico e monta a camada **silver**. Ele remove duplicatas, separa as posições com problema e cruza cada posição com o **GTFS** da SPTrans (nome da linha, viagem e trajeto oficial).
 4. Modelos **dbt** executados no **Trino** montam a camada **gold**: velocidade por linha e por região, intervalo entre ônibus comparado ao planejado e saúde dos dados.
 5. O **Dagster** orquestra o que não é streaming: carrega o GTFS todo dia, atualiza a gold a cada 15 minutos, avisa quando o streaming para e faz a manutenção diária das tabelas Iceberg.
+6. Um painel em **Streamlit** mostra o mapa ao vivo dos ônibus, a velocidade por região, as linhas mais lentas, o intervalo entre ônibus e a saúde dos dados.
 
 As tabelas ficam num object storage S3 (**RustFS**) e são registradas num **catálogo Iceberg REST**, que Python, Spark e Trino compartilham.
 
@@ -28,7 +29,8 @@ O projeto é construído em etapas, e cada uma vira um pull request.
 | 2. Silver em streaming | Spark Structured Streaming: deduplicação com marca d'água, regras de qualidade com quarentena, enriquecimento com o GTFS (linhas, paradas, trajetos e frequências) | ✅ pronta |
 | 3. Gold | dbt + Trino: velocidade por linha e por região, intervalo entre ônibus (*headway*) comparado ao planejado, comboios e buracos, qualidade dos dados; testes unitários e de dados | ✅ pronta |
 | 4. Orquestração | Dagster: linhagem de ponta a ponta, GTFS diário, dbt a cada 15 min, verificações de atualização do streaming, compactação e expiração de snapshots do Iceberg | ✅ pronta |
-| 5. Painel e consulta | Mapa ao vivo e perguntas em linguagem natural sobre a camada gold | 🔜 |
+| 5. Painel | Streamlit: mapa ao vivo (posições da silver e velocidade por região da gold), linhas mais lentas, intervalo entre ônibus comparado ao planejado e saúde dos dados; atualiza sozinho a cada 30 s | ✅ pronta |
+| 6. Perguntas em linguagem natural | Um modelo de linguagem aberto, rodando localmente (nada pago), transforma a pergunta em SQL sobre a gold, com trava de segurança | 🔜 |
 
 ## Arquitetura
 
@@ -74,6 +76,9 @@ flowchart LR
     SV --> GQ
     RJ --> GQ
     DB -. "Trino" .-> gold
+    PN["Painel Streamlit<br/>mapa ao vivo"]
+    SV -. "Trino" .-> PN
+    gold -. "Trino" .-> PN
     M -. "optimize · expire_snapshots<br/>remove_orphan_files" .-> lh
 ```
 
@@ -87,6 +92,7 @@ flowchart LR
 | Catálogo | [Iceberg REST catalog](https://github.com/apache/iceberg/tree/main/docker/iceberg-rest-fixture) 1.10 | Implementação de referência da especificação REST. pyiceberg, Spark e Trino enxergam as mesmas tabelas |
 | Armazenamento | [RustFS](https://github.com/rustfs/rustfs) 1.0.7 | Object storage compatível com S3 |
 | Ingestão | Python: `httpx`, `confluent-kafka`, `pyiceberg`, `pyarrow` | Cliente da API, produtor idempotente, bronze e carga do GTFS |
+| Painel | [Streamlit](https://streamlit.io) 1.68 + pydeck + Altair | Mapa ao vivo sobre o mapa base gratuito da Carto (OpenStreetMap) e gráficos interativos, lidos pelo Trino |
 | Qualidade | pytest, ruff, GitHub Actions | Testes sem internet (Spark incluído) e teste ponta a ponta com Docker a cada push |
 
 ## Fontes de dados
@@ -128,6 +134,7 @@ docker compose up -d --build
 
 | Endereço | O que é |
 |---|---|
+| http://localhost:8501 | **Painel**: mapa ao vivo e indicadores da gold |
 | http://localhost:3000 | Dagster: linhagem dos ativos, execuções, agendas e verificações |
 | http://localhost:8080 | Redpanda Console: tópico, partições e mensagens chegando |
 | http://localhost:8088/ui | Trino: consultas em execução e histórico |
@@ -210,7 +217,7 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 - **Velocidade a partir do GPS.** `int_deslocamentos` liga cada posição à anterior do mesmo ônibus na mesma viagem e calcula distância (`great_circle_distance`) e velocidade. Intervalos com menos de 10 s amplificam o erro do GPS, e intervalos com mais de 5 min escondem o trajeto real: os dois ficam de fora. Acima de 100 km/h é salto de GPS, marcado como implausível.
 - **Incremental por janela de tempo.** Os modelos intermediários e a gold não são reconstruídos a cada 15 minutos. Cada execução recalcula só a **janela de reprocessamento**: do fim do que já está gravado menos 70 minutos (`janela_reprocessamento_min`) até agora. Ela é maior que o atraso máximo que a silver aceita (60 minutos), então uma posição que chega atrasada ainda entra no cálculo. A estratégia `substituir_periodo` ([macro própria](dbt/macros/incremental_por_periodo.sql)) apaga a janela e grava o resultado novo. Ao contrário de um `MERGE`, ela também tira o que deixou de existir (por exemplo, o trecho que uma posição atrasada dividiu em dois). Como a janela parte do que já está gravado, uma execução que falha é coberta pela seguinte. O histórico fica inteiro: o intervalo entre ônibus de meses atrás continua na tabela.
 - **Regularidade, não atraso.** O GTFS da SPTrans é baseado em frequência ("um ônibus a cada 10 min"), sem horário fixo de partida. Por isso a métrica certa é o intervalo entre ônibus (*headway*): ele é medido onde cada ônibus passa pelo **ponto de controle** (o ponto do traçado oficial na metade do trajeto) e comparado ao intervalo planejado em `frequencies.txt`. Intervalo menor que 1/4 do planejado é **comboio**, maior que o dobro é **buraco**.
-- **Velocidade por região.** Uma grade de 0,01° (cerca de 1 km) mostra onde o trânsito trava, independentemente da linha. Ela é a base para o mapa da etapa 5.
+- **Velocidade por região.** Uma grade de 0,01° (cerca de 1 km) mostra onde o trânsito trava, independentemente da linha. É ela que pinta as células do mapa do painel.
 - **Testes em três níveis.** Os **testes unitários do dbt** verificam a lógica com dados fixos: 150 m em 30 s têm de dar 18 km/h, uma sequência de passagens tem de dar o intervalo e os comboios esperados, e o caminho incremental de cada modelo só pode recalcular a janela, sem perder a posição atrasada. Os **testes de dados** verificam chaves únicas, valores aceitos e limites de velocidade nos dados reais. O **`source freshness`** avisa se a silver parou de receber dados.
 
 ### Orquestração
@@ -222,6 +229,15 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 - **Manutenção do Iceberg.** O streaming grava um arquivo pequeno por micro-lote, e cada execução incremental do dbt cria arquivos de exclusão. Todo dia, nas tabelas que recebem escrita contínua (bronze, silver, intermediárias e gold), o job roda pelo Trino `optimize` (junta arquivos pequenos e aplica as exclusões), `expire_snapshots` e `remove_orphan_files` com retenção de 3 dias, mais que o suficiente para o Spark reprocessar um lote. O número de arquivos antes e depois fica nos metadados da execução.
 - **Alertas.** Um sensor avisa quando qualquer job falha, e outro quando uma verificação não passa (um teste do dbt ou o streaming parado). O alerta vai para o log do daemon e, com `ALERTA_WEBHOOK_URL` no `.env`, para um webhook do Slack ou do Discord. Esses sensores ficam sempre ligados.
 - **Manifest do dbt no build da imagem.** O `dbt parse` roda no `docker build`. O Dagster lê o grafo do manifest pronto, sem compilar o projeto a cada subida.
+
+### Painel
+
+- **Janelas a partir do dado mais recente.** "Última hora" é a hora mais recente que a tabela tem, e não a última hora do relógio. O mapa mostra a última posição de cada ônibus nos 5 minutos mais recentes da silver. Assim o painel continua útil com a pipeline parada ou reproduzindo uma gravação.
+- **Nada digitado entra no SQL.** A janela vem de uma lista fixa (1, 3 ou 24 horas) e é conferida antes de virar número na consulta. O filtro de linhas é aplicado depois, no pandas.
+- **Médias que não enganam.** A velocidade de uma linha em várias horas é o total de km dividido pelo total de horas rodando, e não a média das médias de cada hora. Linhas com menos de 3 trechos na janela ficam fora do ranking das mais lentas.
+- **Cores com função.** As células do mapa usam uma rampa de um só azul, validada como escala ordinal: mais escuro = mais lento. Os ônibus são pontos laranja com anel branco. Cada gráfico tem dica ao passar o mouse e uma tabela com os números ("Ver tabela"), para não depender só da cor.
+- **Sem chave nem conta.** O mapa base é o da Carto, com dados do OpenStreetMap. Quem clona o projeto roda o painel sem cadastrar nada.
+- **Falha vira aviso.** Com o Trino fora ou a gold ainda não criada, cada seção mostra um aviso, e a página continua de pé.
 
 ## Tabelas
 
@@ -280,12 +296,12 @@ Os modelos intermediários (schema `intermediario`) também podem ser consultado
 ## Testes
 
 ```bash
-pip install -e ".[dev,spark,dbt,dagster]"
+pip install -e ".[dev,spark,dbt,dagster,painel]"
 pytest          # sem internet e sem Docker: Kafka em memória, catálogo Iceberg em SQLite e Spark local
 ruff check . && ruff format --check .
 ```
 
-O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor, conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações e disparam os alertas com execuções reais numa instância temporária do Dagster. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
+O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor, conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações e disparam os alertas com execuções reais numa instância temporária do Dagster. Os testes do painel rodam a página inteira com o `AppTest` do Streamlit (sem navegador), com um Trino falso: indicadores, camadas do mapa, gráficos, filtro de linhas, troca de janela e o aviso quando o Trino está fora. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
 
 No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. As agendas ficam desligadas e tudo passa pelo daemon do Dagster, como em produção:
 
@@ -294,6 +310,7 @@ No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação 
 3. Uma segunda gold (pelo caminho incremental) e a manutenção entram juntas na fila.
 4. Um job é forçado a falhar, e o alerta tem de chegar a um webhook de teste.
 5. A entrada de dados para, a gold é atualizada mais uma vez e cada tabela incremental é comparada, linha a linha, com uma reconstrução do zero (`dbt build --full-refresh`, em [`scripts/conferir_incremental.sh`](scripts/conferir_incremental.sh)).
+6. O painel roda contra o Trino de verdade ([`scripts/conferir_painel.py`](scripts/conferir_painel.py)): cada consulta e a página inteira.
 
 [`scripts/dagster_ci.py`](scripts/dagster_ci.py) confere cada resultado pela API GraphQL do Dagster, e o job consulta a gold pelo Trino. Ele só passa se todas as condições abaixo forem atendidas:
 
@@ -306,7 +323,8 @@ No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação 
 - a manutenção passa por todas as tabelas e diminui o número de arquivos de `int_deslocamentos`;
 - nenhum alerta é enviado enquanto tudo dá certo, e o job com falha gera o alerta no webhook;
 - as tabelas incrementais (intermediárias e gold, inclusive o intervalo entre ônibus) ficam idênticas à reconstrução do zero;
-- todos os daemons do Dagster estão saudáveis.
+- todos os daemons do Dagster estão saudáveis;
+- todas as consultas do painel devolvem dados, e a página abre sem erro nem aviso, com ônibus e células no mapa e os três gráficos.
 
 ## Estrutura
 
@@ -320,12 +338,13 @@ src/onibus/
   silver.py        job de Spark Structured Streaming da camada silver
   catalogo.py      catálogo REST e bucket S3 (pyiceberg)
   resumo.py        números de qualquer tabela, para conferência
-  cli.py           comandos: produtor, bronze, gtfs, gravar, resumo
+  cli.py           comandos: produtor, bronze, gtfs, gravar, resumo, painel
+  painel/          Streamlit: consultas ao Trino (dados.py) e a página (app.py)
   orquestracao/    Dagster: ativos, dbt, verificações, manutenção, agendas, sensores e alertas
 dados/exemplo/     gravação sintética sobre trajetos reais
 dbt/               projeto dbt da camada gold (staging, intermediario, gold, testes)
-docker/            imagens da aplicação (Python), do Spark, do dbt e do Dagster; catálogo do Trino
-scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas)
+docker/            imagens da aplicação (Python, também usada pelo painel), do Spark, do dbt e do Dagster; catálogo do Trino
+scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas, painel)
 tests/             testes do pytest
 ```
 
