@@ -28,7 +28,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - run: pip install -e ".[dev,spark,dbt,dagster]"
+      - run: pip install -e ".[dev,spark,dbt,dagster,painel]"
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -rs
@@ -39,7 +39,7 @@ jobs:
         run: dagster definitions validate -m onibus.orquestracao
 
   e2e:
-    name: Pipeline completo (Docker + Redpanda + Spark + Iceberg + Trino + dbt + Dagster)
+    name: Pipeline completo (Docker + Redpanda + Spark + Iceberg + Trino + dbt + Dagster + Streamlit)
     needs: testes
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -164,6 +164,18 @@ jobs:
           gold=$(ci lancar atualizar_gold)
           ci esperar $gold
           scripts/conferir_incremental.sh
+      - name: Painel contra o Trino (consultas, página inteira e servidor)
+        # Depois da conferência acima a gold tem velocidade, intervalos e qualidade, e a
+        # silver tem as últimas posições: o painel tem de mostrar tudo, sem erro nem aviso.
+        run: |
+          docker compose exec -T painel python - < scripts/conferir_painel.py
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:8501/_stcore/health && break
+            sleep 2
+          done
+          echo
+          curl -fsS http://localhost:8501/ | grep -q "You need to enable JavaScript to run this app"
+          docker compose ps painel --format '{{.Name}} {{.Health}}' | grep healthy
       - name: Tópico no Redpanda
         run: docker compose exec -T redpanda rpk topic describe onibus.posicoes
       - name: Logs em caso de falha
