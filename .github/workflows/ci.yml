@@ -102,6 +102,12 @@ jobs:
             --execute "SELECT count(*) FROM lakehouse.gold.velocidade_linha_hora")
           echo "velocidade_linha_hora: $linhas linhas"
           test "$linhas" -gt 0
+          # Os ônibus da gravação andam ~150 m a cada 30 s: velocidade zero em tudo é erro.
+          andando=$(docker compose exec -T trino trino --output-format TSV \
+            --execute "SELECT count(*) FROM lakehouse.gold.velocidade_linha_hora
+                       WHERE velocidade_media_kmh > 0")
+          echo "linhas com velocidade > 0: $andando"
+          test "$andando" -gt 0
       - name: Gold incremental e manutenção do Iceberg juntas na fila
         # As duas levam a tag lakehouse/escrita=trino (limite 1): a fila tem de rodar uma depois
         # da outra. A gold vai pelo caminho incremental (DELETE da janela + INSERT); a manutenção

@@ -175,7 +175,7 @@ LIMIT 10;
 
 `dados/exemplo/gravacao-sintetica.jsonl` tem 6 capturas no formato exato de `GET /Posicao`. As **linhas e os trajetos são reais**: 8000-10 nos dois sentidos, 875A-10 e 917H-10, tirados do GTFS. Os **11 ônibus, os horários e os códigos internos são inventados**. Cada ônibus anda cerca de 150 m por captura sobre o trajeto oficial. Um ônibus de cada linha com três ou mais veículos só transmite a cada duas capturas, para exercitar a deduplicação, e um deles manda uma vez a coordenada 0,0, uma falha de GPS. Os dois ônibus da 917H-10 passam, um depois do outro, pelo ponto de controle do trajeto, o que alimenta o intervalo entre ônibus da gold. O arquivo é gerado por [`scripts/gerar_gravacao_sintetica.py`](scripts/gerar_gravacao_sintetica.py).
 
-Com `FONTE=gravacao`, o produtor reproduz o arquivo em loop e traz os horários para o presente. É assim que o CI roda.
+Com `FONTE=gravacao`, o produtor reproduz o arquivo em loop e traz os horários para o presente. É assim que o CI roda. Se `INTERVALO_SEGUNDOS` for menor que o intervalo da gravação, a reprodução fica acelerada: uma volta só começa onde a anterior terminou, e os horários andam à frente do relógio.
 
 Para ter uma gravação **real** e reproduzi-la depois:
 
