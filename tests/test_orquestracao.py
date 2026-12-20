@@ -64,10 +64,11 @@ def test_automacoes_ligadas_por_variavel_de_ambiente(valor, esperado):
     ambiente = {k: v for k, v in os.environ.items() if k != "AUTOMACOES_ATIVAS"}
     if valor is not None:
         ambiente["AUTOMACOES_ATIVAS"] = valor
+    # Os sensores de alerta ficam sempre ligados; a variável liga e desliga o resto.
     codigo = (
         "from onibus.orquestracao import defs\n"
         "print(sorted({a.default_status.value for a in defs.schedules}"
-        " | {s.default_status.value for s in defs.sensors}))"
+        " | {s.default_status.value for s in defs.sensors if not s.name.startswith('alerta')}))"
     )
     saida = subprocess.run(
         [sys.executable, "-c", codigo], env=ambiente, capture_output=True, text=True, check=True
@@ -185,3 +186,95 @@ def test_avaliar_atualizacao(minutos_atras, esperado):
     agora = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
     ultimo = None if minutos_atras is None else agora - timedelta(minutes=minutos_atras)
     assert avaliar_atualizacao(ultimo, agora, timedelta(minutes=10)) == esperado
+
+
+# ------------------------------------------------------------------- alertas
+
+
+@pytest.fixture
+def alertas_enviados(monkeypatch):
+    from onibus.orquestracao import alertas
+
+    enviados: list[tuple[str, str]] = []
+    monkeypatch.setenv("ALERTA_WEBHOOK_URL", "http://alertas.teste/webhook")
+    monkeypatch.setattr(alertas, "enviar", lambda url, msg: enviados.append((url, msg)))
+    return enviados
+
+
+def test_alerta_de_job_com_falha(alertas_enviados):
+    from onibus.orquestracao.alertas import criar_sensores
+
+    @dg.op
+    def quebra():
+        raise RuntimeError("API fora do ar")
+
+    @dg.job
+    def job_que_falha():
+        quebra()
+
+    instancia = dg.DagsterInstance.ephemeral()
+    resultado = job_que_falha.execute_in_process(instance=instancia, raise_on_error=False)
+    assert not resultado.success
+
+    alerta_falha, _ = criar_sensores(job_que_falha)
+    contexto = dg.build_run_status_sensor_context(
+        sensor_name="alerta_falha",
+        dagster_event=resultado.get_run_failure_event(),
+        dagster_instance=instancia,
+        dagster_run=resultado.dagster_run,
+    ).for_run_failure()
+    alerta_falha(contexto)
+
+    [(url, mensagem)] = alertas_enviados
+    assert url == "http://alertas.teste/webhook"
+    assert "o job job_que_falha falhou" in mensagem
+    assert resultado.run_id in mensagem
+
+
+def test_alerta_de_verificacao_sem_passar(alertas_enviados):
+    from onibus.orquestracao.alertas import criar_sensores
+    from onibus.orquestracao.ativos import BRONZE, verificacao_de_atualizacao
+
+    class TrinoParado(Trino):
+        def consultar(self, sql):
+            return [(datetime(2026, 12, 1, tzinfo=UTC),)]  # última gravação há semanas
+
+    verificacao = verificacao_de_atualizacao(BRONZE, "ingerido_em", limite_min=10)
+    job = dg.define_asset_job("verificar", selection=dg.AssetSelection.checks(verificacao))
+    definicoes = dg.Definitions(
+        assets=[dg.AssetSpec(BRONZE)],
+        asset_checks=[verificacao],
+        jobs=[job],
+        resources={"trino": TrinoParado()},
+    )
+    instancia = dg.DagsterInstance.ephemeral()
+    resultado = definicoes.resolve_job_def("verificar").execute_in_process(instance=instancia)
+    assert resultado.success  # verificação que não passa não derruba a execução
+
+    _, alerta_verificacoes = criar_sensores(job)
+    contexto = dg.build_run_status_sensor_context(
+        sensor_name="alerta_verificacoes",
+        dagster_event=resultado.get_run_success_event(),
+        dagster_instance=instancia,
+        dagster_run=resultado.dagster_run,
+    )
+    assert alerta_verificacoes(contexto) is None
+
+    [(_, mensagem)] = alertas_enviados
+    assert "1 verificação(ões) sem passar em verificar" in mensagem
+    assert "bronze/posicoes: recebendo_dados (ERROR)" in mensagem
+
+
+def test_sem_webhook_o_alerta_so_vai_para_o_log(monkeypatch):
+    from onibus.orquestracao import alertas
+
+    monkeypatch.delenv("ALERTA_WEBHOOK_URL", raising=False)
+    monkeypatch.setattr(alertas, "enviar", lambda *_: pytest.fail("não devia enviar"))
+    registrados = []
+
+    class Log:
+        def error(self, mensagem):
+            registrados.append(mensagem)
+
+    alertas.notificar("teste", ["detalhe"], Log())
+    assert registrados == ["[onibus-sp-lakehouse] teste\ndetalhe"]

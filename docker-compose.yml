@@ -24,6 +24,7 @@ x-dagster: &dagster
     TRINO_PORT: "8080"
     GTFS_URL: ${GTFS_URL:-}
     AUTOMACOES_ATIVAS: ${AUTOMACOES_ATIVAS:-true}
+    ALERTA_WEBHOOK_URL: ${ALERTA_WEBHOOK_URL:-}
     DAGSTER_PG_HOST: dagster-postgres
     DAGSTER_PG_USUARIO: dagster
     DAGSTER_PG_SENHA: ${DAGSTER_PG_SENHA:-dagster-local}

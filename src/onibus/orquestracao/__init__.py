@@ -7,6 +7,7 @@ import os
 import dagster as dg
 from dagster_dbt import DbtCliResource
 
+from onibus.orquestracao.alertas import criar_sensores
 from onibus.orquestracao.ativos import (
     TABELAS_GTFS,
     ativos_externos,
@@ -95,7 +96,7 @@ defs = dg.Definitions(
     asset_checks=verificacoes_atualizacao,
     jobs=[carregar_gtfs, atualizar_gold, manutencao_iceberg],
     schedules=agendas,
-    sensors=[gtfs_carga_inicial],
+    sensors=[gtfs_carga_inicial, *criar_sensores(atualizar_gold)],
     resources={
         "dbt": DbtCliResource(project_dir=projeto_dbt, profiles_dir=projeto_dbt.project_dir),
         "trino": Trino(
