@@ -1,0 +1,5 @@
+# Tudo em LF no repositório, independentemente do sistema de quem edita.
+* text=auto eol=lf
+*.zip binary
+*.gz binary
+*.png binary
