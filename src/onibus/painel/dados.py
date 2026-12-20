@@ -9,6 +9,7 @@ entram se tiverem o formato de letreiro da SPTrans.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from contextlib import closing
@@ -24,6 +25,8 @@ MINUTOS_DE_RASTRO = 10  # o caminho de cada ônibus no mapa
 # Acima disso, o trajeto planejado só aparece para as linhas escolhidas no filtro: o
 # desenho de cada trajeto tem centenas de pontos.
 LIMITE_DE_TRAJETOS = 20
+HORAS_ESPACO_TEMPO = 3  # o diagrama projeta cada posição no trajeto: limita o custo
+DISTANCIA_MAXIMA_DA_ROTA_M = 300  # mais longe que isso do trajeto, a posição fica de fora
 # Formato dos letreiros da SPTrans (8000-10, 917H-10). Só o que casa com ele entra no SQL.
 _LETREIRO = re.compile(r"[0-9A-Z]{1,8}-[0-9]{1,3}")
 # Linhas com menos deslocamentos que isso na janela ficam fora dos rankings: poucos
@@ -103,21 +106,83 @@ def onibus_agora(con: Conexao) -> pd.DataFrame:
 
 
 def rastros(con: Conexao) -> pd.DataFrame:
-    """Caminho de cada ônibus nos minutos mais recentes: as posições em ordem, [lon, lat]."""
+    """Caminho de cada ônibus nos minutos mais recentes: as posições em ordem, [lon, lat],
+    e o instante de cada uma em segundos desde o início da janela (0 a 600)."""
+    segundos = MINUTOS_DE_RASTRO * 60
     return con.consultar(
         f"""
+        WITH limite AS (SELECT max(posicao_em) AS fim FROM silver.posicoes)
+        SELECT
+            p.prefixo,
+            max_by(coalesce(p.letreiro, '?'), p.posicao_em) AS letreiro,
+            max_by(p.sentido, p.posicao_em) AS sentido,
+            max_by(coalesce(p.nome_linha, 'linha fora do GTFS'), p.posicao_em) AS nome_linha,
+            array_agg(ARRAY[round(p.longitude, 5), round(p.latitude, 5)] ORDER BY p.posicao_em)
+                AS caminho,
+            array_agg(
+                CAST(date_diff('second', l.fim, p.posicao_em) + {segundos} AS double)
+                ORDER BY p.posicao_em
+            ) AS tempos
+        FROM silver.posicoes AS p
+        CROSS JOIN limite AS l
+        WHERE p.posicao_em > l.fim - INTERVAL '{MINUTOS_DE_RASTRO}' MINUTE
+        GROUP BY p.prefixo
+        HAVING count(*) >= 2
+        """
+    )
+
+
+def espaco_tempo(con: Conexao, letreiro: str, horas: int) -> pd.DataFrame:
+    """Posições de uma linha projetadas no trajeto planejado: quilômetro do trajeto em que
+    cada ônibus estava, a cada instante (base do diagrama espaço-tempo)."""
+    if not _LETREIRO.fullmatch(letreiro):
+        raise ValueError(f"Letreiro inválido: {letreiro!r}")
+    horas = min(_horas(horas), HORAS_ESPACO_TEMPO)
+    return con.consultar(
+        f"""
+        WITH linha AS (
+            SELECT sentido, min(shape_id) AS shape_id
+            FROM silver.linhas
+            WHERE letreiro = '{letreiro}' AND shape_id IS NOT NULL
+            GROUP BY sentido
+        ),
+        posicoes AS (
+            SELECT p.prefixo, p.sentido, p.posicao_em, p.latitude, p.longitude, l.shape_id
+            FROM silver.posicoes AS p
+            JOIN linha AS l ON l.sentido = p.sentido
+            WHERE p.letreiro = '{letreiro}'
+                AND p.posicao_em > (SELECT max(posicao_em) FROM silver.posicoes)
+                    - INTERVAL '{horas}' HOUR
+        ),
+        projetadas AS (
+            SELECT
+                prefixo,
+                sentido,
+                posicao_em,
+                min_by(distancia_m, d2) AS distancia_m,
+                min(d2) AS d2
+            FROM (
+                SELECT
+                    p.prefixo,
+                    p.sentido,
+                    p.posicao_em,
+                    t.distancia_m,
+                    power(t.latitude - p.latitude, 2)
+                        + power((t.longitude - p.longitude) * cos(radians(p.latitude)), 2)
+                        AS d2
+                FROM posicoes AS p
+                JOIN silver.trajetos AS t ON t.shape_id = p.shape_id
+            )
+            GROUP BY prefixo, sentido, posicao_em
+        )
         SELECT
             prefixo,
-            max_by(coalesce(letreiro, '?'), posicao_em) AS letreiro,
-            max_by(sentido, posicao_em) AS sentido,
-            max_by(coalesce(nome_linha, 'linha fora do GTFS'), posicao_em) AS nome_linha,
-            array_agg(ARRAY[round(longitude, 5), round(latitude, 5)] ORDER BY posicao_em)
-                AS caminho
-        FROM silver.posicoes
-        WHERE posicao_em > (SELECT max(posicao_em) FROM silver.posicoes)
-            - INTERVAL '{MINUTOS_DE_RASTRO}' MINUTE
-        GROUP BY prefixo
-        HAVING count(*) >= 2
+            sentido,
+            CAST(posicao_em AT TIME ZONE '{FUSO}' AS timestamp(0)) AS hora_local,
+            round(distancia_m / 1000, 2) AS km
+        FROM projetadas
+        WHERE sqrt(d2) * 111320 < {DISTANCIA_MAXIMA_DA_ROTA_M}
+        ORDER BY prefixo, posicao_em
         """
     )
 
@@ -295,6 +360,52 @@ def pct_parado_geral(linhas: pd.DataFrame) -> float | None:
     if not total:
         return None
     return round(float((linhas["pct_parado"] * linhas["deslocamentos"]).sum() / total), 1)
+
+
+def _km_entre(a: list[float], b: list[float]) -> float:
+    """Distância em km entre dois pontos [lon, lat] (haversine)."""
+    lon1, lat1, lon2, lat2 = map(math.radians, (*a, *b))
+    h = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    )
+    return 2 * 6371.0 * math.asin(math.sqrt(h))
+
+
+def velocidade_do_rastro(caminho: list, tempos: list) -> float | None:
+    """Velocidade média no caminho recente (km/h). Menos de 1 minuto de dados: sem valor."""
+    if len(caminho) < 2 or tempos[-1] - tempos[0] < 60:
+        return None
+    km = sum(_km_entre(a, b) for a, b in zip(caminho, caminho[1:], strict=False))
+    return round(km / ((tempos[-1] - tempos[0]) / 3600), 1)
+
+
+def com_velocidade(rastros: pd.DataFrame) -> pd.DataFrame:
+    resultado = rastros.copy()
+    resultado["velocidade_kmh"] = [
+        velocidade_do_rastro(c, t)
+        for c, t in zip(resultado["caminho"], resultado["tempos"], strict=True)
+    ]
+    return resultado
+
+
+def viagens(posicoes: pd.DataFrame) -> pd.DataFrame:
+    """Separa as viagens de cada ônibus no diagrama espaço-tempo: uma nova começa quando ele
+    volta mais de 1 km no trajeto (recomeçou a linha) ou some por mais de 10 minutos."""
+    if posicoes.empty:
+        return posicoes.assign(viagem=pd.Series(dtype=str))
+    df = numeros(posicoes, ["km"]).sort_values(["prefixo", "sentido", "hora_local"])
+    df["hora_local"] = pd.to_datetime(df["hora_local"])
+    grupo = df.groupby(["prefixo", "sentido"])
+    nova = (grupo["km"].diff() < -1) | (grupo["hora_local"].diff() > pd.Timedelta(minutes=10))
+    df["viagem"] = (
+        df["prefixo"].astype(str)
+        + "-"
+        + df["sentido"].astype(str)
+        + "-"
+        + nova.groupby([df["prefixo"], df["sentido"]]).cumsum().astype(str)
+    )
+    return df
 
 
 def celulas_como_quadrados(celulas: pd.DataFrame) -> pd.DataFrame:
