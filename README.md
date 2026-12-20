@@ -9,7 +9,7 @@ Lakehouse de streaming feito com ferramentas open source. Ele recebe a posição
 3. Um job de **Spark Structured Streaming** lê o mesmo tópico e monta a camada **silver**. Ele remove duplicatas, separa as posições com problema e cruza cada posição com o **GTFS** da SPTrans (nome da linha, viagem e trajeto oficial).
 4. Modelos **dbt** executados no **Trino** montam a camada **gold**: velocidade por linha e por região, intervalo entre ônibus comparado ao planejado e saúde dos dados.
 5. O **Dagster** orquestra o que não é streaming: carrega o GTFS todo dia, atualiza a gold a cada 15 minutos, avisa quando o streaming para e faz a manutenção diária das tabelas Iceberg.
-6. Um painel em **Streamlit** mostra o mapa ao vivo dos ônibus, a velocidade por região, as linhas mais lentas, o intervalo entre ônibus e a saúde dos dados.
+6. Um painel em **Streamlit** mostra o mapa ao vivo dos ônibus (onde cada um está, o caminho que acabou de fazer e o trajeto planejado da linha), o diagrama espaço-tempo de uma linha, a velocidade por região, as linhas mais lentas, o intervalo entre ônibus e a saúde dos dados.
 
 As tabelas ficam num object storage S3 (**RustFS**) e são registradas num **catálogo Iceberg REST**, que Python, Spark e Trino compartilham.
 
@@ -29,7 +29,7 @@ O projeto é construído em etapas, e cada uma vira um pull request.
 | 2. Silver em streaming | Spark Structured Streaming: deduplicação com marca d'água, regras de qualidade com quarentena, enriquecimento com o GTFS (linhas, paradas, trajetos e frequências) | ✅ pronta |
 | 3. Gold | dbt + Trino: velocidade por linha e por região, intervalo entre ônibus (*headway*) comparado ao planejado, comboios e buracos, qualidade dos dados; testes unitários e de dados | ✅ pronta |
 | 4. Orquestração | Dagster: linhagem de ponta a ponta, GTFS diário, dbt a cada 15 min, verificações de atualização do streaming, compactação e expiração de snapshots do Iceberg | ✅ pronta |
-| 5. Painel | Streamlit: mapa ao vivo (posições da silver e velocidade por região da gold), linhas mais lentas, intervalo entre ônibus comparado ao planejado e saúde dos dados; atualiza sozinho a cada 30 s | ✅ pronta |
+| 5. Painel | Streamlit: mapa ao vivo (posição e caminho dos últimos 10 min de cada ônibus, da silver; trajeto planejado do GTFS; velocidade por região da gold), diagrama espaço-tempo da linha escolhida, linhas mais lentas, intervalo entre ônibus comparado ao planejado e saúde dos dados; atualiza sozinho a cada 30 s | ✅ pronta |
 | 6. Perguntas em linguagem natural | Um modelo de linguagem aberto, rodando localmente (nada pago), transforma a pergunta em SQL sobre a gold, com trava de segurança | 🔜 |
 
 ## Arquitetura
@@ -217,7 +217,7 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 - **Velocidade a partir do GPS.** `int_deslocamentos` liga cada posição à anterior do mesmo ônibus na mesma viagem e calcula distância (`great_circle_distance`) e velocidade. Intervalos com menos de 10 s amplificam o erro do GPS, e intervalos com mais de 5 min escondem o trajeto real: os dois ficam de fora. Acima de 100 km/h é salto de GPS, marcado como implausível.
 - **Incremental por janela de tempo.** Os modelos intermediários e a gold não são reconstruídos a cada 15 minutos. Cada execução recalcula só a **janela de reprocessamento**: do fim do que já está gravado menos 70 minutos (`janela_reprocessamento_min`) até agora. Ela é maior que o atraso máximo que a silver aceita (60 minutos), então uma posição que chega atrasada ainda entra no cálculo. A estratégia `substituir_periodo` ([macro própria](dbt/macros/incremental_por_periodo.sql)) apaga a janela e grava o resultado novo. Ao contrário de um `MERGE`, ela também tira o que deixou de existir (por exemplo, o trecho que uma posição atrasada dividiu em dois). Como a janela parte do que já está gravado, uma execução que falha é coberta pela seguinte. O histórico fica inteiro: o intervalo entre ônibus de meses atrás continua na tabela.
 - **Regularidade, não atraso.** O GTFS da SPTrans é baseado em frequência ("um ônibus a cada 10 min"), sem horário fixo de partida. Por isso a métrica certa é o intervalo entre ônibus (*headway*): ele é medido onde cada ônibus passa pelo **ponto de controle** (o ponto do traçado oficial na metade do trajeto) e comparado ao intervalo planejado em `frequencies.txt`. Intervalo menor que 1/4 do planejado é **comboio**, maior que o dobro é **buraco**.
-- **Velocidade por região.** Uma grade de 0,01° (cerca de 1 km) mostra onde o trânsito trava, independentemente da linha. É ela que pinta as células do mapa do painel.
+- **Velocidade por região.** Uma grade de 0,01° (cerca de 1 km) mostra onde o trânsito trava, independentemente da linha. É ela que pinta as células da camada "Velocidade por região" do mapa do painel.
 - **Testes em três níveis.** Os **testes unitários do dbt** verificam a lógica com dados fixos: 150 m em 30 s têm de dar 18 km/h, uma sequência de passagens tem de dar o intervalo e os comboios esperados, e o caminho incremental de cada modelo só pode recalcular a janela, sem perder a posição atrasada. Os **testes de dados** verificam chaves únicas, valores aceitos e limites de velocidade nos dados reais. O **`source freshness`** avisa se a silver parou de receber dados.
 
 ### Orquestração
@@ -233,9 +233,13 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 ### Painel
 
 - **Janelas a partir do dado mais recente.** "Última hora" é a hora mais recente que a tabela tem, e não a última hora do relógio. O mapa mostra a última posição de cada ônibus nos 5 minutos mais recentes da silver. Assim o painel continua útil com a pipeline parada ou reproduzindo uma gravação.
-- **Nada digitado entra no SQL.** A janela vem de uma lista fixa (1, 3 ou 24 horas) e é conferida antes de virar número na consulta. O filtro de linhas é aplicado depois, no pandas.
+- **Referências.** O rastro que some aos poucos segue o exemplo de trajetórias do deck.gl ([TripsLayer](https://deck.gl/docs/api-reference/geo-layers/trips-layer)). A cor pela velocidade segue os mapas de velocidade por trecho de agências como o MTA (Nova York) e a Caltrans. O diagrama espaço-tempo (*stringline*, ou gráfico de Marey) é o gráfico clássico do planejamento de transporte para ver comboio e buraco no serviço.
+- **O que o ônibus fez sobre o que estava planejado.** Cada ônibus aparece com o caminho dos últimos 10 minutos (as posições da silver, em ordem) por cima do trajeto planejado da linha. O caminho é forte junto ao ônibus e vai sumindo para trás, e tem a cor da velocidade média dele nesses 10 minutos, calculada direto das posições (não espera a gold). desenhado com os pontos do GTFS (`shapes.txt`). Dá para ver de onde o ônibus veio, para onde vai e se está fora da rota. O trajeto tem centenas de pontos por linha, então ele aparece quando há até 20 linhas no mapa; com mais, basta escolher as linhas no filtro. O desenho dos trajetos fica uma hora em cache, porque o GTFS muda pouco.
+- **Diagrama espaço-tempo.** Ao escolher uma linha, cada posição dos ônibus dela é projetada no ponto mais próximo do trajeto planejado (até 300 m da rota), e o gráfico mostra o quilômetro do trajeto ao longo do tempo, um traço por ônibus e viagem, separado em ida e volta. A inclinação é a velocidade; traços colados são comboio; vão grande é buraco. A janela vai até 3 horas, porque a projeção compara cada posição com todos os pontos do trajeto.
+- **Velocidade por região é opcional.** As células de ~1 km coloridas pela velocidade ficam numa camada que se liga no painel, para não cobrir as rotas.
+- **Nada digitado entra no SQL.** A janela vem de uma lista fixa (1, 3 ou 24 horas) e é conferida antes de virar número na consulta. O filtro de linhas é aplicado depois, no pandas. Os letreiros que buscam o trajeto planejado só entram na consulta se tiverem o formato de letreiro da SPTrans (`8000-10`).
 - **Médias que não enganam.** A velocidade de uma linha em várias horas é o total de km dividido pelo total de horas rodando, e não a média das médias de cada hora. Linhas com menos de 3 trechos na janela ficam fora do ranking das mais lentas.
-- **Cores com função.** As células do mapa usam uma rampa de um só azul, validada como escala ordinal: mais escuro = mais lento. Os ônibus são pontos laranja com anel branco. Cada gráfico tem dica ao passar o mouse e uma tabela com os números ("Ver tabela"), para não depender só da cor.
+- **Cores com função.** As células do mapa usam uma rampa de um só azul, validada como escala ordinal: mais escuro = mais lento. A mesma rampa colore os ônibus e o caminho de cada um, então "escuro = lento" vale no mapa inteiro. O trajeto planejado fica em cinza claro, para o que aconteceu de fato se destacar. Cada gráfico tem dica ao passar o mouse e uma tabela com os números ("Ver tabela"), para não depender só da cor.
 - **Sem chave nem conta.** O mapa base é o da Carto, com dados do OpenStreetMap. Quem clona o projeto roda o painel sem cadastrar nada.
 - **Falha vira aviso.** Com o Trino fora ou a gold ainda não criada, cada seção mostra um aviso, e a página continua de pé.
 
@@ -324,7 +328,7 @@ No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação 
 - nenhum alerta é enviado enquanto tudo dá certo, e o job com falha gera o alerta no webhook;
 - as tabelas incrementais (intermediárias e gold, inclusive o intervalo entre ônibus) ficam idênticas à reconstrução do zero;
 - todos os daemons do Dagster estão saudáveis;
-- todas as consultas do painel devolvem dados, e a página abre sem erro nem aviso, com ônibus e células no mapa e os três gráficos.
+- todas as consultas do painel devolvem dados, e a página abre sem erro nem aviso, com ônibus, caminho feito, trajeto planejado e células no mapa, os três gráficos e o diagrama espaço-tempo da linha com mais ônibus.
 
 ## Estrutura
 
