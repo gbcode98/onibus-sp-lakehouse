@@ -8,7 +8,9 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install .
+# Extras do pacote, ex.: "[painel]" para a imagem do painel.
+ARG EXTRAS=""
+RUN pip install ".${EXTRAS}"
 
 COPY dados/exemplo ./dados/exemplo
 

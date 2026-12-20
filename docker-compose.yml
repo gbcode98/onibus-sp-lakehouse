@@ -253,6 +253,31 @@ services:
       trino:
         condition: service_healthy
 
+  # ------------------------------------------------------------------ painel
+  painel:
+    # Mapa ao vivo e indicadores da gold em http://localhost:8501.
+    <<: *app
+    build:
+      context: .
+      dockerfile: docker/app.Dockerfile
+      args:
+        EXTRAS: "[painel]"
+    image: onibus-sp-lakehouse/painel:local
+    command: ["onibus", "painel"]
+    environment:
+      TRINO_HOST: trino
+      TRINO_PORT: "8080"
+    ports:
+      - "8501:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    depends_on:
+      trino:
+        condition: service_healthy
+
   # ------------------------------------------------------------ orquestração
   dagster-postgres:
     image: postgres:17

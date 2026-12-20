@@ -1,11 +1,13 @@
-"""Linha de comando: ``onibus produtor | bronze | gtfs | gravar | resumo``."""
+"""Linha de comando: ``onibus produtor | bronze | gtfs | gravar | resumo | painel``."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import os
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -157,6 +159,27 @@ def cmd_resumo(args: argparse.Namespace) -> None:
             print(f"{chave:>18}: {valor}")
 
 
+def comando_painel(porta: int) -> list[str]:
+    """Linha do ``streamlit run`` do painel (tema claro, sem telemetria)."""
+    app = Path(__file__).parent / "painel" / "app.py"
+    return [
+        sys.executable, "-m", "streamlit", "run", str(app),
+        "--server.port", str(porta),
+        "--server.address", "0.0.0.0",
+        "--server.headless", "true",
+        "--browser.gatherUsageStats", "false",
+        "--theme.base", "light",
+        "--theme.primaryColor", "#257de0",
+        "--client.toolbarMode", "minimal",
+    ]  # fmt: skip
+
+
+def cmd_painel(args: argparse.Namespace) -> None:
+    linha = comando_painel(args.porta)
+    # O streamlit assume o processo: recebe direto o SIGTERM do docker compose stop.
+    os.execv(linha[0], linha)
+
+
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(
         level=config.texto("LOG_LEVEL", "INFO").upper(),
@@ -193,6 +216,10 @@ def main(argv: list[str] | None = None) -> None:
     resumo.add_argument("--tabela", default="bronze.posicoes")
     resumo.add_argument("--json", action="store_true")
     resumo.set_defaults(funcao=cmd_resumo)
+
+    painel = sub.add_parser("painel", help="abre o painel web com o mapa ao vivo")
+    painel.add_argument("--porta", type=int, default=config.inteiro("PAINEL_PORTA", 8501))
+    painel.set_defaults(funcao=cmd_painel)
 
     args = parser.parse_args(argv)
     args.funcao(args)
