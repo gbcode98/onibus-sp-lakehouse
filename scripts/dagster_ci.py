@@ -35,6 +35,11 @@ TABELAS_MANUTENCAO = {
     "silver.posicoes",
     "silver.posicoes_rejeitadas",
     "intermediario.int_deslocamentos",
+    "intermediario.int_passagens",
+    "gold.velocidade_linha_hora",
+    "gold.velocidade_grade_hora",
+    "gold.headway_linha_hora",
+    "gold.qualidade_hora",
 }
 
 

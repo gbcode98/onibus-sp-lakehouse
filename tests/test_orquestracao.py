@@ -174,7 +174,7 @@ def test_manutencao_compacta_e_expira_so_tabelas_existentes():
         in COMANDOS
     )
     assert not any("posicoes_rejeitadas" in c or "int_deslocamentos" in c for c in alteracoes)
-    assert len(TABELAS) == 4
+    assert {"intermediario.int_deslocamentos", "gold.velocidade_linha_hora"} <= set(TABELAS)
 
 
 @pytest.mark.parametrize(
