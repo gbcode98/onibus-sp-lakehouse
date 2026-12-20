@@ -15,9 +15,12 @@ ENV TRINO_HOST=trino \
 RUN useradd --create-home dagster
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
+# Dependências antes do código: mudar src/ não refaz a camada do pip.
+COPY pyproject.toml README.md docker/dependencias.py ./
+RUN python dependencias.py pyproject.toml "[dagster]" > /tmp/requisitos.txt \
+    && pip install -r /tmp/requisitos.txt && rm dependencias.py /tmp/requisitos.txt
 COPY src ./src
-RUN pip install ".[dagster]"
+RUN pip install --no-deps ".[dagster]"
 
 COPY dbt ./dbt
 COPY docker/dagster.yaml ${DAGSTER_HOME}/dagster.yaml

@@ -67,8 +67,8 @@ services:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-lakehouse}
       RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-lakehouse-local-secret}
     ports:
-      - "9000:9000" # API S3
-      - "9001:9001" # console web
+      - "${EXPOR_EM:-127.0.0.1}:9000:9000" # API S3
+      - "${EXPOR_EM:-127.0.0.1}:9001:9001" # console web
     volumes:
       - rustfs-data:/data
     depends_on:
@@ -101,7 +101,7 @@ services:
       # Esquema V1 do catálogo JDBC: necessário para views do Iceberg (staging do dbt).
       CATALOG_JDBC_SCHEMA__VERSION: V1
     ports:
-      - "8181:8181"
+      - "${EXPOR_EM:-127.0.0.1}:8181:8181"
     volumes:
       - iceberg-catalogo:/home/iceberg
     depends_on:
@@ -126,8 +126,8 @@ services:
       - --smp 1
       - --default-log-level=info
     ports:
-      - "19092:19092" # Kafka para clientes fora do Docker
-      - "18081:18081" # Schema Registry
+      - "${EXPOR_EM:-127.0.0.1}:19092:19092" # Kafka para clientes fora do Docker
+      - "${EXPOR_EM:-127.0.0.1}:18081:18081" # Schema Registry
     volumes:
       - redpanda-data:/var/lib/redpanda/data
     healthcheck:
@@ -148,7 +148,7 @@ services:
         kafka:
           brokers: ["redpanda:9092"]
     ports:
-      - "8080:8080"
+      - "${EXPOR_EM:-127.0.0.1}:8080:8080"
     depends_on:
       redpanda:
         condition: service_healthy
@@ -164,6 +164,7 @@ services:
       SPTRANS_TOKEN: ${SPTRANS_TOKEN:-}
       GRAVACAO: ${GRAVACAO:-/app/dados/exemplo/gravacao-sintetica.jsonl}
       INTERVALO_SEGUNDOS: ${INTERVALO_SEGUNDOS:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
       - ./dados/gravacoes:/app/dados/gravacoes:ro
     depends_on:
@@ -179,6 +180,7 @@ services:
       ICEBERG_REST_URI: http://iceberg-rest:8181
       LOTE_MAX_MENSAGENS: ${LOTE_MAX_MENSAGENS:-50000}
       LOTE_MAX_SEGUNDOS: ${LOTE_MAX_SEGUNDOS:-60}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       redpanda:
         condition: service_healthy
@@ -200,8 +202,10 @@ services:
       ICEBERG_REST_URI: http://iceberg-rest:8181
       SILVER_INTERVALO_SEGUNDOS: ${SILVER_INTERVALO_SEGUNDOS:-30}
       SILVER_ATRASO_MAXIMO: ${SILVER_ATRASO_MAXIMO:-10 minutes}
+      SILVER_MAX_OFFSETS: ${SILVER_MAX_OFFSETS:-200000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
-      - "4040:4040" # Spark UI: aba Structured Streaming
+      - "${EXPOR_EM:-127.0.0.1}:4040:4040" # Spark UI: aba Structured Streaming
     volumes:
       - spark-checkpoints:/checkpoints
     restart: unless-stopped
@@ -222,7 +226,7 @@ services:
       ICEBERG_REST_URI: http://iceberg-rest:8181
       JAVA_TOOL_OPTIONS: -Xmx2G
     ports:
-      - "8088:8080" # Trino (UI em /ui); a 8080 é do Redpanda Console
+      - "${EXPOR_EM:-127.0.0.1}:8088:8080" # Trino (UI em /ui); a 8080 é do Redpanda Console
     volumes:
       - ./docker/trino/catalog:/etc/trino/catalog:ro
     healthcheck:
@@ -268,7 +272,7 @@ services:
       TRINO_HOST: trino
       TRINO_PORT: "8080"
     ports:
-      - "8501:8501"
+      - "${EXPOR_EM:-127.0.0.1}:8501:8501"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health')"]
       interval: 10s
@@ -298,7 +302,7 @@ services:
     # UI em http://localhost:3000: linhagem, execuções, agendas e verificações.
     <<: *dagster
     ports:
-      - "3000:3000"
+      - "${EXPOR_EM:-127.0.0.1}:3000:3000"
 
   dagster-daemon:
     # Dispara agendas e sensores e tira as execuções da fila.
