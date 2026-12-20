@@ -13,6 +13,7 @@ import math
 import os
 import re
 from contextlib import closing
+from datetime import UTC, datetime
 from typing import Protocol
 
 import pandas as pd
@@ -25,6 +26,8 @@ MINUTOS_DE_RASTRO = 10  # o caminho de cada ônibus no mapa
 # Acima disso, o trajeto planejado só aparece para as linhas escolhidas no filtro: o
 # desenho de cada trajeto tem centenas de pontos.
 LIMITE_DE_TRAJETOS = 20
+# Acima disso, o trecho entre duas posições é salto de GPS (mesmo limite do dbt).
+VELOCIDADE_MAXIMA_KMH = 100
 HORAS_ESPACO_TEMPO = 3  # o diagrama projeta cada posição no trajeto: limita o custo
 DISTANCIA_MAXIMA_DA_ROTA_M = 300  # mais longe que isso do trajeto, a posição fica de fora
 # Formato dos letreiros da SPTrans (8000-10, 917H-10). Só o que casa com ele entra no SQL.
@@ -72,46 +75,71 @@ def _horas(horas: int) -> int:
 
 
 def _desde_o_mais_recente(tabela: str, horas: int) -> str:
-    """Filtro das ``horas`` mais recentes da tabela, contando a hora do dado mais novo."""
+    """Filtro das ``horas`` mais recentes da tabela, contando a hora do dado mais novo.
+
+    A gold é por hora cheia e a mais recente costuma estar pela metade: "1 hora" pega a
+    hora em andamento mais a anterior completa (N + 1 horas da tabela).
+    """
     return (
-        f"inicio_hora > (SELECT max(inicio_hora) FROM {tabela}) - INTERVAL '{_horas(horas)}' HOUR"
+        f"inicio_hora >= (SELECT max(inicio_hora) FROM {tabela}) - INTERVAL '{_horas(horas)}' HOUR"
     )
 
 
-def onibus_agora(con: Conexao) -> pd.DataFrame:
-    """Última posição de cada ônibus nos minutos mais recentes, com a velocidade do trecho."""
+def posicao_mais_recente(con: Conexao) -> datetime | None:
+    """O "agora" do painel: o horário da posição mais nova da silver.
+
+    Procura primeiro no último dia, o que deixa o Trino ler só as partições recentes (a
+    silver é particionada por dia de ``posicao_em``); só com a pipeline parada há mais de
+    um dia cai na tabela inteira. Todas as consultas ao vivo usam este mesmo instante.
+    """
+    for filtro in ("WHERE posicao_em > current_timestamp - INTERVAL '1' DAY", ""):
+        df = con.consultar(f"SELECT max(posicao_em) AS fim FROM silver.posicoes {filtro}")
+        fim = None if df.empty else df.iloc[0, 0]
+        if fim is not None and not pd.isna(fim):
+            return pd.Timestamp(fim).to_pydatetime()
+    return None
+
+
+def _instante(momento: datetime) -> str:
+    """Literal SQL de um instante (vem do Trino, nunca do usuário; conferido mesmo assim)."""
+    if not isinstance(momento, datetime) or momento.tzinfo is None:
+        raise ValueError(f"Instante inválido: {momento!r}")
+    return f"TIMESTAMP '{momento.astimezone(UTC):%Y-%m-%d %H:%M:%S.%f} UTC'"
+
+
+def onibus_agora(con: Conexao, agora: datetime) -> pd.DataFrame:
+    """Última posição de cada ônibus nos minutos antes de ``agora``."""
+    fim = _instante(agora)
     return con.consultar(
         f"""
         WITH recentes AS (
             SELECT p.*, row_number() OVER (PARTITION BY prefixo ORDER BY posicao_em DESC) AS ordem
             FROM silver.posicoes AS p
-            WHERE posicao_em > (SELECT max(posicao_em) FROM silver.posicoes)
-                - INTERVAL '{MINUTOS_AO_VIVO}' MINUTE
+            WHERE posicao_em > {fim} - INTERVAL '{MINUTOS_AO_VIVO}' MINUTE
+                AND posicao_em <= {fim}
         )
         SELECT
-            r.prefixo,
-            coalesce(r.letreiro, '?') AS letreiro,
-            r.sentido,
-            coalesce(r.nome_linha, 'linha fora do GTFS') AS nome_linha,
-            r.latitude,
-            r.longitude,
-            format_datetime(r.posicao_em AT TIME ZONE '{FUSO}', 'HH:mm:ss') AS horario,
-            d.velocidade_kmh
-        FROM recentes AS r
-        LEFT JOIN intermediario.int_deslocamentos AS d
-            ON d.prefixo = r.prefixo AND d.posicao_em = r.posicao_em
-        WHERE r.ordem = 1
+            prefixo,
+            coalesce(letreiro, '?') AS letreiro,
+            sentido,
+            coalesce(nome_linha, 'linha fora do GTFS') AS nome_linha,
+            latitude,
+            longitude,
+            posicao_em,
+            format_datetime(posicao_em AT TIME ZONE '{FUSO}', 'HH:mm:ss') AS horario
+        FROM recentes
+        WHERE ordem = 1
         """
     )
 
 
-def rastros(con: Conexao) -> pd.DataFrame:
-    """Caminho de cada ônibus nos minutos mais recentes: as posições em ordem, [lon, lat],
+def rastros(con: Conexao, agora: datetime) -> pd.DataFrame:
+    """Caminho de cada ônibus nos minutos antes de ``agora``: as posições em ordem, [lon, lat],
     e o instante de cada uma em segundos desde o início da janela (0 a 600)."""
     segundos = MINUTOS_DE_RASTRO * 60
     return con.consultar(
         f"""
-        WITH limite AS (SELECT max(posicao_em) AS fim FROM silver.posicoes)
+        WITH limite AS (SELECT {_instante(agora)} AS fim)
         SELECT
             p.prefixo,
             max_by(coalesce(p.letreiro, '?'), p.posicao_em) AS letreiro,
@@ -126,13 +154,14 @@ def rastros(con: Conexao) -> pd.DataFrame:
         FROM silver.posicoes AS p
         CROSS JOIN limite AS l
         WHERE p.posicao_em > l.fim - INTERVAL '{MINUTOS_DE_RASTRO}' MINUTE
+            AND p.posicao_em <= l.fim
         GROUP BY p.prefixo
         HAVING count(*) >= 2
         """
     )
 
 
-def espaco_tempo(con: Conexao, letreiro: str, horas: int) -> pd.DataFrame:
+def espaco_tempo(con: Conexao, agora: datetime, letreiro: str, horas: int) -> pd.DataFrame:
     """Posições de uma linha projetadas no trajeto planejado: quilômetro do trajeto em que
     cada ônibus estava, a cada instante (base do diagrama espaço-tempo)."""
     if not _LETREIRO.fullmatch(letreiro):
@@ -151,8 +180,8 @@ def espaco_tempo(con: Conexao, letreiro: str, horas: int) -> pd.DataFrame:
             FROM silver.posicoes AS p
             JOIN linha AS l ON l.sentido = p.sentido
             WHERE p.letreiro = '{letreiro}'
-                AND p.posicao_em > (SELECT max(posicao_em) FROM silver.posicoes)
-                    - INTERVAL '{horas}' HOUR
+                AND p.posicao_em > {_instante(agora)} - INTERVAL '{horas}' HOUR
+                AND p.posicao_em <= {_instante(agora)}
         ),
         projetadas AS (
             SELECT
@@ -271,7 +300,13 @@ def intervalos_por_linha(con: Conexao, horas: int) -> pd.DataFrame:
             coalesce(max(nome_linha), letreiro) AS nome_linha,
             sum(intervalos) AS intervalos,
             round(sum(headway_medio_min * intervalos) / sum(intervalos), 1) AS observado_min,
-            max(headway_planejado_min) AS planejado_min,
+            -- Pesado como o observado: o maior das horas misturaria a madrugada com o pico.
+            round(
+                sum(headway_planejado_min * intervalos)
+                    / nullif(sum(CASE WHEN headway_planejado_min IS NOT NULL
+                        THEN intervalos END), 0),
+                1
+            ) AS planejado_min,
             sum(comboios) AS comboios,
             sum(buracos) AS buracos
         FROM {tabela}
@@ -372,6 +407,21 @@ def _km_entre(a: list[float], b: list[float]) -> float:
     return 2 * 6371.0 * math.asin(math.sqrt(h))
 
 
+def sem_saltos(caminho: list, tempos: list) -> tuple[list, list]:
+    """Tira do caminho as posições que exigiriam mais que ``VELOCIDADE_MAXIMA_KMH`` desde a
+    última aceita: salto de GPS, que viraria uma agulha no mapa e uma velocidade falsa."""
+    if not caminho:
+        return [], []
+    limpo, instantes = [caminho[0]], [tempos[0]]
+    for ponto, instante in zip(caminho[1:], tempos[1:], strict=True):
+        km = _km_entre(limpo[-1], ponto)
+        horas = (instante - instantes[-1]) / 3600
+        if (horas > 0 and km / horas <= VELOCIDADE_MAXIMA_KMH) or km < 0.05:
+            limpo.append(ponto)
+            instantes.append(instante)
+    return limpo, instantes
+
+
 def velocidade_do_rastro(caminho: list, tempos: list) -> float | None:
     """Velocidade média no caminho recente (km/h). Menos de 1 minuto de dados: sem valor."""
     if len(caminho) < 2 or tempos[-1] - tempos[0] < 60:
@@ -381,12 +431,38 @@ def velocidade_do_rastro(caminho: list, tempos: list) -> float | None:
 
 
 def com_velocidade(rastros: pd.DataFrame) -> pd.DataFrame:
+    """Limpa os saltos de GPS de cada caminho e calcula a velocidade dele."""
     resultado = rastros.copy()
+    limpos = [
+        sem_saltos(c, t) for c, t in zip(resultado["caminho"], resultado["tempos"], strict=True)
+    ]
+    resultado["caminho"] = [c for c, _ in limpos]
+    resultado["tempos"] = [t for _, t in limpos]
     resultado["velocidade_kmh"] = [
         velocidade_do_rastro(c, t)
         for c, t in zip(resultado["caminho"], resultado["tempos"], strict=True)
     ]
     return resultado
+
+
+def _sem_avancos_impossiveis(df: pd.DataFrame) -> pd.DataFrame:
+    """Numa linha circular, o terminal fica perto do km 0 e do km final: o GPS parado ali
+    alterna entre os dois. Avanço mais rápido que ``VELOCIDADE_MAXIMA_KMH`` desde a última
+    posição aceita é descartado; voltar ao começo continua valendo (é viagem nova)."""
+    manter = []
+    ultimo: tuple | None = None
+    for chave, km, hora in zip(
+        zip(df["prefixo"], df["sentido"], strict=True), df["km"], df["hora_local"], strict=True
+    ):
+        if ultimo is not None and ultimo[0] == chave:
+            horas = (hora - ultimo[2]).total_seconds() / 3600
+            avanco = km - ultimo[1]
+            if avanco > 0.05 and (horas <= 0 or avanco / horas > VELOCIDADE_MAXIMA_KMH):
+                manter.append(False)
+                continue
+        manter.append(True)
+        ultimo = (chave, km, hora)
+    return df[manter]
 
 
 def viagens(posicoes: pd.DataFrame) -> pd.DataFrame:
@@ -396,6 +472,7 @@ def viagens(posicoes: pd.DataFrame) -> pd.DataFrame:
         return posicoes.assign(viagem=pd.Series(dtype=str))
     df = numeros(posicoes, ["km"]).sort_values(["prefixo", "sentido", "hora_local"])
     df["hora_local"] = pd.to_datetime(df["hora_local"])
+    df = _sem_avancos_impossiveis(df)
     grupo = df.groupby(["prefixo", "sentido"])
     nova = (grupo["km"].diff() < -1) | (grupo["hora_local"].diff() > pd.Timedelta(minutes=10))
     df["viagem"] = (

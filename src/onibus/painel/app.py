@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import math
+from datetime import datetime
 
 import altair as alt
 import pandas as pd
@@ -74,8 +75,8 @@ COLUNAS = {
         "nome_linha",
         "latitude",
         "longitude",
+        "posicao_em",
         "horario",
-        "velocidade_kmh",
     ],
     "rastros": ["prefixo", "letreiro", "sentido", "nome_linha", "caminho", "tempos"],
     "espaco_tempo": ["prefixo", "sentido", "hora_local", "km"],
@@ -118,6 +119,27 @@ COLUNAS = {
         "defasagem_mediana_s",
     ],
 }
+
+
+def momento_atual() -> datetime | None:
+    """O "agora" do painel (posição mais nova da silver), o mesmo para todas as consultas."""
+    try:
+        return carregar_momento()
+    except Exception as erro:  # qualquer falha vira aviso no painel
+        st.warning(f"Não deu para consultar a silver: {erro}")
+        return None
+
+
+@st.cache_data(ttl=ATUALIZAR_A_CADA_S, show_spinner=False)
+def carregar_momento() -> datetime | None:
+    return dados.posicao_mais_recente(dados.conexao_padrao())
+
+
+def ao_vivo(consulta: str, agora: datetime | None, *argumentos: object) -> pd.DataFrame:
+    """Consulta da silver presa ao mesmo "agora"; sem ele, tabela vazia (o aviso já saiu)."""
+    if agora is None:
+        return pd.DataFrame(columns=COLUNAS[consulta])
+    return tentar(consulta, agora, *argumentos)
 
 
 def tentar(consulta: str, *argumentos: object) -> pd.DataFrame:
@@ -305,12 +327,32 @@ def _legenda(com_trajetos: bool, com_celulas: bool) -> None:
     )
 
 
+def _vista(onibus: pd.DataFrame, escolhidas: list[str]) -> tuple[float, float, float]:
+    """Centro e zoom do mapa, estáveis entre as atualizações.
+
+    O Streamlit reposiciona o mapa sempre que a vista inicial muda: se ela seguisse os
+    ônibus, o mapa voltaria sozinho a cada 30 s. Sem filtro, fica no centro de SP; com
+    filtro, centraliza uma vez nas linhas escolhidas e guarda até o filtro mudar.
+    """
+    if not escolhidas:
+        return (*CENTRO_SP, 11)
+    chave = tuple(sorted(escolhidas))
+    guardada = st.session_state.get("vista_do_mapa")
+    if guardada and guardada[0] == chave:
+        return guardada[1]
+    if onibus.empty:
+        return (*CENTRO_SP, 11)  # sem ônibus ainda: tenta centralizar na próxima
+    vista = (float(onibus["latitude"].median()), float(onibus["longitude"].median()), 12.5)
+    st.session_state["vista_do_mapa"] = (chave, vista)
+    return vista
+
+
 def mapa(
     onibus: pd.DataFrame,
     rastros: pd.DataFrame,
     trajetos: pd.DataFrame,
     celulas: pd.DataFrame | None,
-    aproximar: bool,
+    escolhidas: list[str],
 ) -> None:
     """Camadas, de baixo para cima: células (opcional), trajeto planejado, caminho feito e
     posição atual (na cor da velocidade dos últimos minutos)."""
@@ -325,17 +367,11 @@ def mapa(
         velocidade = rastros.set_index("prefixo")["velocidade_kmh"] if not rastros.empty else {}
         onibus = onibus.assign(velocidade_kmh=onibus["prefixo"].map(velocidade))
         camadas.append(_camada_onibus(onibus))
-    lat, lon = (
-        (onibus["latitude"].median(), onibus["longitude"].median())
-        if not onibus.empty
-        else CENTRO_SP
-    )
+    lat, lon, zoom = _vista(onibus, escolhidas)
     st.pydeck_chart(
         pdk.Deck(
             layers=camadas,
-            initial_view_state=pdk.ViewState(
-                latitude=lat, longitude=lon, zoom=12.5 if aproximar else 11
-            ),
+            initial_view_state=pdk.ViewState(latitude=lat, longitude=lon, zoom=zoom),
             # Mapa base gratuito da Carto (OpenStreetMap), sem chave.
             map_style=pdk.map_styles.CARTO_LIGHT,
             tooltip={"html": "{dica}"},
@@ -437,7 +473,7 @@ def grafico_intervalos(intervalos: pd.DataFrame) -> None:
         )
 
 
-def grafico_espaco_tempo(escolhidas: list[str], horas: int) -> None:
+def grafico_espaco_tempo(escolhidas: list[str], horas: int, agora: datetime | None) -> None:
     st.subheader("Diagrama espaço-tempo")
     horas = min(horas, dados.HORAS_ESPACO_TEMPO)
     periodo = "na última hora" if horas == 1 else f"nas últimas {horas} horas"
@@ -453,7 +489,7 @@ def grafico_espaco_tempo(escolhidas: list[str], horas: int) -> None:
         "rápido; trecho deitado é ônibus parado. Traços colados são ônibus em comboio, e um "
         "vão grande entre eles é buraco no serviço."
     )
-    posicoes = dados.viagens(tentar("espaco_tempo", letreiro, horas))
+    posicoes = dados.viagens(ao_vivo("espaco_tempo", agora, letreiro, horas))
     if posicoes.empty:
         st.info(
             f"Sem posições da {letreiro} sobre o trajeto planejado nesta janela "
@@ -524,17 +560,28 @@ def grafico_qualidade(qualidade: pd.DataFrame) -> None:
 def painel() -> None:
     filtro_janela, filtro_linhas, filtro_camada = st.columns([1, 3, 1], vertical_alignment="bottom")
     rotulo = filtro_janela.segmented_control(
-        "Últimas", list(dados.JANELAS), default="1 hora", required=True, key="janela"
+        "Últimas",
+        list(dados.JANELAS),
+        default="1 hora",
+        required=True,
+        key="janela",
+        help="A gold é por hora cheia: a janela soma a hora em andamento às horas "
+        'completas anteriores ("1 hora" = a hora atual e a anterior).',
     )
     horas = dados.JANELAS[rotulo]
 
-    onibus = tentar("onibus_agora")
-    rastros = tentar("rastros")
+    agora = momento_atual()
+    onibus = ao_vivo("onibus_agora", agora)
+    rastros = ao_vivo("rastros", agora)
     linhas = tentar("velocidade_por_linha", horas)
     intervalos = tentar("intervalos_por_linha", horas)
     qualidade = tentar("qualidade_por_hora")
 
-    opcoes = sorted(set(onibus["letreiro"]) | set(linhas["letreiro"]))
+    # A escolha atual entra nas opções: uma linha que ficou uns minutos sem ônibus
+    # transmitindo não pode sumir do filtro (o Streamlit apagaria a seleção).
+    opcoes = sorted(
+        set(onibus["letreiro"]) | set(linhas["letreiro"]) | set(st.session_state.get("linhas", []))
+    )
     escolhidas = filtro_linhas.multiselect(
         "Linhas", opcoes, placeholder="Todas as linhas", key="linhas"
     )
@@ -561,7 +608,10 @@ def painel() -> None:
     indicadores(onibus, linhas, qualidade)
     legenda = []
     if not onibus.empty:
-        legenda.append(f"Posição mais recente às {onibus['horario'].max()} (horário de Brasília).")
+        # Pelo instante, não pelo texto "HH:mm:ss": logo depois da meia-noite, "23:59"
+        # ganharia de "00:02".
+        horario = onibus.loc[pd.to_datetime(onibus["posicao_em"], utc=True).idxmax(), "horario"]
+        legenda.append(f"Posição mais recente às {horario} (horário de Brasília).")
     if len(no_mapa) > dados.LIMITE_DE_TRAJETOS:
         legenda.append(
             f"Escolha até {dados.LIMITE_DE_TRAJETOS} linhas no filtro para ver o trajeto "
@@ -569,8 +619,8 @@ def painel() -> None:
         )
     if legenda:
         st.caption(" ".join(legenda))
-    mapa(onibus, rastros, trajetos, celulas, aproximar=bool(escolhidas))
-    grafico_espaco_tempo(escolhidas, horas)
+    mapa(onibus, rastros, trajetos, celulas, escolhidas)
+    grafico_espaco_tempo(escolhidas, horas, agora)
 
     esquerda, direita = st.columns(2)
     with esquerda:

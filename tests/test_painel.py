@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -18,6 +19,7 @@ from onibus.cli import comando_painel  # noqa: E402
 from onibus.painel import dados  # noqa: E402
 
 APP = Path(dados.__file__).parent / "app.py"
+AGORA = datetime(2026, 12, 20, 15, 30, 12, tzinfo=UTC)
 
 
 def _onibus() -> pd.DataFrame:
@@ -29,10 +31,17 @@ def _onibus() -> pd.DataFrame:
             "nome_linha": ["Term. Lapa - Pça. Ramos", "Term. Pirituba - Metrô Vl. Mariana"],
             "latitude": [-23.52, -23.54],
             "longitude": [-46.70, -46.72],
+            "posicao_em": [
+                datetime(2026, 12, 20, 15, 30, 5, tzinfo=UTC),
+                datetime(2026, 12, 20, 15, 30, 12, tzinfo=UTC),
+            ],
             "horario": ["12:30:05", "12:30:12"],
-            "velocidade_kmh": [18.2, None],
         }
     )
+
+
+def _momento() -> pd.DataFrame:
+    return pd.DataFrame({"fim": [AGORA]})
 
 
 def _rastros() -> pd.DataFrame:
@@ -149,6 +158,7 @@ class ConexaoFalsa:
 
     # Na ordem: a primeira marca encontrada no SQL decide a resposta.
     RESPOSTAS = {
+        "max(posicao_em) AS fim": _momento,
         "AS d2": _espaco_tempo,
         "JOIN silver.trajetos": _trajetos,
         "AS caminho": _rastros,
@@ -179,7 +189,41 @@ def test_janela_vira_intervalo_a_partir_do_dado_mais_recente():
 
     sql = con.consultas[0]
     assert "FROM gold.velocidade_linha_hora" in sql
-    assert "(SELECT max(inicio_hora) FROM gold.velocidade_linha_hora) - INTERVAL '3' HOUR" in sql
+    # >=: a hora em andamento (pela metade) mais as 3 completas anteriores.
+    assert (
+        "inicio_hora >= (SELECT max(inicio_hora) FROM gold.velocidade_linha_hora)"
+        " - INTERVAL '3' HOUR" in sql
+    )
+
+
+def test_intervalo_planejado_e_pesado_como_o_observado():
+    con = ConexaoFalsa()
+    dados.intervalos_por_linha(con, 24)
+
+    [sql] = con.consultas
+    assert "max(headway_planejado_min)" not in sql
+    assert "sum(headway_planejado_min * intervalos)" in sql
+
+
+def test_momento_mais_recente_olha_primeiro_o_ultimo_dia():
+    con = ConexaoFalsa()
+    assert dados.posicao_mais_recente(con) == AGORA
+    assert "current_timestamp - INTERVAL '1' DAY" in con.consultas[0]
+
+    class SoTabelaInteira(ConexaoFalsa):
+        def consultar(self, sql):
+            self.consultas.append(sql)
+            return pd.DataFrame({"fim": [None if "INTERVAL" in sql else AGORA]})
+
+    con = SoTabelaInteira()
+    assert dados.posicao_mais_recente(con) == AGORA  # pipeline parada há mais de um dia
+    assert len(con.consultas) == 2
+
+
+@pytest.mark.parametrize("momento", [datetime(2026, 12, 20), "2026-12-20'; DROP TABLE x; --"])
+def test_instante_no_sql_so_com_fuso(momento):
+    with pytest.raises(ValueError, match="Instante inválido"):
+        dados.onibus_agora(ConexaoFalsa(), momento)
 
 
 @pytest.mark.parametrize("horas", [0, 2, 100, "1; DROP TABLE x"])
@@ -190,17 +234,22 @@ def test_so_janelas_da_lista_entram_no_sql(horas):
 
 def test_onibus_agora_pega_a_ultima_posicao_de_cada_um():
     con = ConexaoFalsa()
-    dados.onibus_agora(con)
+    dados.onibus_agora(con, AGORA)
 
     sql = con.consultas[0]
     assert "PARTITION BY prefixo ORDER BY posicao_em DESC" in sql
-    assert f"INTERVAL '{dados.MINUTOS_AO_VIVO}' MINUTE" in sql
-    assert "r.ordem = 1" in sql
+    # Instante literal: o Trino poda as partições e todas as consultas usam o mesmo "agora".
+    assert (
+        f"posicao_em > TIMESTAMP '2026-12-20 15:30:12.000000 UTC' "
+        f"- INTERVAL '{dados.MINUTOS_AO_VIVO}' MINUTE" in sql
+    )
+    assert "SELECT max(posicao_em)" not in sql
+    assert "WHERE ordem = 1" in sql
 
 
 def test_rastro_junta_as_posicoes_recentes_de_cada_onibus_em_ordem():
     con = ConexaoFalsa()
-    dados.rastros(con)
+    dados.rastros(con, AGORA)
 
     sql = con.consultas[0]
     assert "ORDER BY p.posicao_em)" in sql and "AS caminho" in sql
@@ -211,7 +260,7 @@ def test_rastro_junta_as_posicoes_recentes_de_cada_onibus_em_ordem():
 
 def test_rastro_traz_o_instante_de_cada_posicao_na_janela():
     con = ConexaoFalsa()
-    dados.rastros(con)
+    dados.rastros(con, AGORA)
 
     sql = con.consultas[0]
     assert "date_diff('second', l.fim, p.posicao_em) + 600" in sql
@@ -220,7 +269,7 @@ def test_rastro_traz_o_instante_de_cada_posicao_na_janela():
 
 def test_espaco_tempo_projeta_no_trajeto_e_limita_a_janela():
     con = ConexaoFalsa()
-    dados.espaco_tempo(con, "917H-10", 24)
+    dados.espaco_tempo(con, AGORA, "917H-10", 24)
 
     [sql] = con.consultas
     assert "letreiro = '917H-10'" in sql
@@ -231,7 +280,7 @@ def test_espaco_tempo_projeta_no_trajeto_e_limita_a_janela():
 @pytest.mark.parametrize("letreiro", ["?", "x' OR 1=1 --", ""])
 def test_espaco_tempo_recusa_letreiro_invalido(letreiro):
     with pytest.raises(ValueError, match="Letreiro inválido"):
-        dados.espaco_tempo(ConexaoFalsa(), letreiro, 1)
+        dados.espaco_tempo(ConexaoFalsa(), AGORA, letreiro, 1)
 
 
 def test_trajeto_planejado_busca_so_letreiros_validos():
@@ -334,6 +383,39 @@ def test_velocidade_do_rastro():
     assert dados.velocidade_do_rastro(caminho, [0, 120]) == pytest.approx(33.4, abs=0.1)
     # Menos de 1 minuto entre a primeira e a última posição: pouco para medir.
     assert dados.velocidade_do_rastro(caminho, [0, 59]) is None
+
+
+def test_salto_de_gps_sai_do_caminho_e_nao_infla_a_velocidade():
+    # 0,01° de latitude (~1,1 km) a cada 2 min; no meio, um ponto 10 km fora 30 s depois.
+    caminho = [[-46.6, -23.50], [-46.6, -23.60], [-46.6, -23.51], [-46.6, -23.52]]
+    tempos = [0.0, 30.0, 120.0, 240.0]
+
+    limpo, instantes = dados.sem_saltos(caminho, tempos)
+    assert limpo == [[-46.6, -23.50], [-46.6, -23.51], [-46.6, -23.52]]
+    assert instantes == [0.0, 120.0, 240.0]
+
+    rastro = dados.com_velocidade(pd.DataFrame({"caminho": [caminho], "tempos": [tempos]}))
+    assert rastro["velocidade_kmh"].iloc[0] == pytest.approx(33.4, abs=0.1)
+    # Parado no mesmo lugar com o mesmo instante: o ponto fica (não é salto).
+    assert dados.sem_saltos([[0, 0], [0, 0]], [0.0, 0.0]) == ([[0, 0], [0, 0]], [0.0, 0.0])
+    assert dados.sem_saltos([], []) == ([], [])
+
+
+def test_viagens_ignoram_o_gps_pulando_no_terminal_da_linha_circular():
+    # Parado no terminal, o GPS alterna entre o km 0,1 e o km 19,9 (o mesmo lugar).
+    horas = pd.date_range("2026-12-20 12:00", periods=5, freq="30s")
+    df = pd.DataFrame(
+        {
+            "prefixo": [90101] * 5,
+            "sentido": [1] * 5,
+            "km": [0.1, 19.9, 0.1, 19.9, 0.2],
+            "hora_local": horas,
+        }
+    )
+
+    resultado = dados.viagens(df)
+    assert resultado["km"].tolist() == [0.1, 0.1, 0.2]
+    assert resultado["viagem"].nunique() == 1
 
 
 def test_viagens_separam_quando_o_onibus_recomeca_a_linha():
@@ -471,6 +553,61 @@ def test_filtro_de_linha_vale_para_onibus_e_indicadores(pagina):
     assert len(at.get("vega_lite_chart")) == 5
 
 
+def _vista_do_mapa(at: AppTest) -> dict:
+    [mapa] = at.get("deck_gl_json_chart")
+    return json.loads(mapa.proto.json)["initialViewState"]
+
+
+def test_mapa_nao_volta_sozinho_a_cada_atualizacao(pagina, monkeypatch):
+    at = pagina.run()
+    sem_filtro = _vista_do_mapa(at)
+    assert sem_filtro["zoom"] == 11
+
+    # Os ônibus andam, mas a vista não muda: o Streamlit não reposiciona o mapa.
+    andou = _onibus().assign(latitude=[-23.60, -23.62])
+    monkeypatch.setitem(ConexaoFalsa.RESPOSTAS, "FROM silver.posicoes", lambda: andou)
+    st.cache_data.clear()
+    assert _vista_do_mapa(at.run()) == sem_filtro
+
+    # Com filtro, centraliza uma vez na linha escolhida e fica ali.
+    at.multiselect(key="linhas").set_value(["917H-10"]).run()
+    com_filtro = _vista_do_mapa(at)
+    assert (com_filtro["latitude"], com_filtro["zoom"]) == (-23.62, 12.5)
+    st.cache_data.clear()
+    assert _vista_do_mapa(at.run()) == com_filtro
+
+
+def test_linha_escolhida_continua_no_filtro_quando_some_do_mapa(pagina, monkeypatch):
+    at = pagina.run()
+    at.multiselect(key="linhas").set_value(["917H-10"]).run()
+
+    vazio = _onibus().iloc[0:0]
+    monkeypatch.setitem(ConexaoFalsa.RESPOSTAS, "FROM silver.posicoes", lambda: vazio)
+    monkeypatch.setitem(
+        ConexaoFalsa.RESPOSTAS, "FROM gold.velocidade_linha_hora", lambda: _linhas().iloc[0:0]
+    )
+    st.cache_data.clear()
+    at.run()
+
+    assert not at.exception
+    assert at.multiselect(key="linhas").value == ["917H-10"]
+
+
+def test_legenda_usa_a_posicao_mais_recente_mesmo_na_virada_do_dia(pagina, monkeypatch):
+    virada = _onibus().assign(
+        posicao_em=[
+            datetime(2026, 12, 21, 2, 59, 58, tzinfo=UTC),
+            datetime(2026, 12, 21, 3, 0, 3, tzinfo=UTC),
+        ],
+        horario=["23:59:58", "00:00:03"],
+    )
+    monkeypatch.setitem(ConexaoFalsa.RESPOSTAS, "FROM silver.posicoes", lambda: virada)
+    at = pagina.run()
+
+    assert not at.exception
+    assert any("Posição mais recente às 00:00:03" in c.value for c in at.caption)
+
+
 def test_janela_muda_a_consulta(pagina):
     at = pagina.run()
     at.button_group(key="janela").set_value("24 horas").run()
@@ -491,7 +628,7 @@ def test_sem_trino_a_pagina_avisa_e_nao_quebra(monkeypatch):
     st.cache_data.clear()
 
     assert not at.exception
-    assert len(at.warning) == 5
+    assert len(at.warning) == 4  # o "agora" da silver e as três consultas da gold
     assert "recusou a conexão" in at.warning[0].value
     assert _metricas(at)["Ônibus no mapa"] == "0"
     assert _metricas(at)["Velocidade média"] == "—"
