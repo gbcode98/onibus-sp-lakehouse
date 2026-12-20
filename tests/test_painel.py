@@ -1,0 +1,322 @@
+"""Painel: consultas, preparo dos dados e a página inteira (AppTest, sem navegador)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+pytest.importorskip("streamlit")
+
+import streamlit as st  # noqa: E402
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from onibus.cli import comando_painel  # noqa: E402
+from onibus.painel import dados  # noqa: E402
+
+APP = Path(dados.__file__).parent / "app.py"
+
+
+def _onibus() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "prefixo": [90101, 90301],
+            "letreiro": ["8000-10", "917H-10"],
+            "sentido": [1, 1],
+            "nome_linha": ["Term. Lapa - Pça. Ramos", "Term. Pirituba - Metrô Vl. Mariana"],
+            "latitude": [-23.52, -23.54],
+            "longitude": [-46.70, -46.72],
+            "horario": ["12:30:05", "12:30:12"],
+            "velocidade_kmh": [18.2, None],
+        }
+    )
+
+
+def _celulas() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "latitude_celula": [-23.52, -23.54],
+            "longitude_celula": [-46.70, -46.72],
+            "deslocamentos": [12, 4],
+            "veiculos": [2, 1],
+            "linhas": [1, 1],
+            "velocidade_media_kmh": [8.0, 27.5],
+            "pct_parado": [40.0, 0.0],
+        }
+    )
+
+
+def _linhas() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "letreiro": ["8000-10", "917H-10", "875A-10"],
+            "sentido": [1, 1, 2],
+            "nome_linha": ["Term. Lapa - Pça. Ramos", "Term. Pirituba - Metrô", "Aeroporto"],
+            "deslocamentos": [10, 8, 2],
+            "veiculos": [2, 2, 1],
+            "km_percorridos": [10.0, 60.0, 1.0],
+            "velocidade_media_kmh": [10.0, 30.0, 5.0],
+            "pct_parado": [50.0, 0.0, 100.0],
+        }
+    )
+
+
+def _intervalos() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "letreiro": ["917H-10", "8000-10", "875A-10"],
+            "sentido": [1, 1, 1],
+            "nome_linha": ["Term. Pirituba - Metrô", "Term. Lapa - Pça. Ramos", "Aeroporto"],
+            "intervalos": [4, 3, 2],
+            "observado_min": [20.0, 9.0, 5.0],
+            "planejado_min": [10.0, 10.0, 0.0],
+            "comboios": [0, 1, 0],
+            "buracos": [2, 0, 0],
+        }
+    )
+
+
+def _qualidade() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "hora_local": pd.to_datetime(["2026-12-20 10:00", "2026-12-20 11:00"]),
+            "posicoes_validas": [500, 520],
+            "posicoes_rejeitadas": [5, 1],
+            "pct_rejeitadas": [0.99, 0.19],
+            "pct_com_gtfs": [98.0, 99.5],
+            "defasagem_mediana_s": [12.0, 9.5],
+        }
+    )
+
+
+class ConexaoFalsa:
+    """Responde pela tabela citada no SQL e guarda o que foi consultado."""
+
+    RESPOSTAS = {
+        "silver.posicoes": _onibus,
+        "gold.velocidade_grade_hora": _celulas,
+        "gold.velocidade_linha_hora": _linhas,
+        "gold.headway_linha_hora": _intervalos,
+        "gold.qualidade_hora": _qualidade,
+    }
+
+    def __init__(self) -> None:
+        self.consultas: list[str] = []
+
+    def consultar(self, sql: str) -> pd.DataFrame:
+        self.consultas.append(sql)
+        for tabela, resposta in self.RESPOSTAS.items():
+            if f"FROM {tabela}" in sql:
+                return resposta()
+        raise AssertionError(f"consulta inesperada: {sql}")
+
+
+# ------------------------------------------------------------------ consultas
+
+
+def test_janela_vira_intervalo_a_partir_do_dado_mais_recente():
+    con = ConexaoFalsa()
+    dados.velocidade_por_linha(con, 3)
+
+    sql = con.consultas[0]
+    assert "FROM gold.velocidade_linha_hora" in sql
+    assert "(SELECT max(inicio_hora) FROM gold.velocidade_linha_hora) - INTERVAL '3' HOUR" in sql
+
+
+@pytest.mark.parametrize("horas", [0, 2, 100, "1; DROP TABLE x"])
+def test_so_janelas_da_lista_entram_no_sql(horas):
+    with pytest.raises(ValueError, match="Janela não permitida"):
+        dados.velocidade_por_celula(ConexaoFalsa(), horas)
+
+
+def test_onibus_agora_pega_a_ultima_posicao_de_cada_um():
+    con = ConexaoFalsa()
+    dados.onibus_agora(con)
+
+    sql = con.consultas[0]
+    assert "PARTITION BY prefixo ORDER BY posicao_em DESC" in sql
+    assert f"INTERVAL '{dados.MINUTOS_AO_VIVO}' MINUTE" in sql
+    assert "r.ordem = 1" in sql
+
+
+def test_trino_devolve_dataframe_com_os_nomes_das_colunas(monkeypatch):
+    import trino
+
+    class Cursor:
+        description = [("letreiro",), ("veiculos",)]
+
+        def execute(self, sql):
+            self.sql = sql
+
+        def fetchall(self):
+            return [["8000-10", 3]]
+
+    class Conexao:
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            self.fechada = True
+
+    argumentos = {}
+
+    def conectar(**kwargs):
+        argumentos.update(kwargs)
+        return Conexao()
+
+    monkeypatch.setattr(trino.dbapi, "connect", conectar)
+    df = dados.Trino("trino", 8080).consultar("SELECT 1")
+
+    assert df.to_dict("records") == [{"letreiro": "8000-10", "veiculos": 3}]
+    assert argumentos == {"host": "trino", "port": 8080, "user": "painel", "catalog": "lakehouse"}
+
+
+def test_conexao_padrao_le_o_ambiente(monkeypatch):
+    monkeypatch.setenv("TRINO_HOST", "trino")
+    monkeypatch.setenv("TRINO_PORT", "8080")
+    con = dados.conexao_padrao()
+
+    assert (con.host, con.porta) == ("trino", 8080)
+
+
+# ------------------------------------------------------------------ preparo
+
+
+def test_mais_lentas_ignora_linha_com_poucos_trechos_e_ordena():
+    lentas = dados.mais_lentas(_linhas())
+
+    # 875A-10 tem só 2 deslocamentos: fica de fora mesmo sendo a mais lenta.
+    assert lentas["letreiro"].tolist() == ["8000-10", "917H-10"]
+    assert lentas["linha"].iloc[0] == "8000-10 → Term. Lapa - Pça. Ramos"
+
+
+def test_rotulo_mostra_o_sentido():
+    df = pd.DataFrame({"letreiro": ["A", "B"], "sentido": [1, 2], "nome_linha": ["x", "y"]})
+
+    assert dados.rotulo_linha(df).tolist() == ["A → x", "B ← y"]
+
+
+def test_mais_irregulares_ordena_pela_razao_e_ignora_sem_plano():
+    irregulares = dados.mais_irregulares(_intervalos())
+
+    assert irregulares["letreiro"].tolist() == ["917H-10", "8000-10"]
+    assert irregulares["razao"].tolist() == [2.0, 0.9]
+
+
+def test_velocidade_da_cidade_pesa_pelo_tempo_rodando():
+    # 10 km a 10 km/h (1 h) + 60 km a 30 km/h (2 h) + 1 km a 5 km/h (0,2 h) = 71 km em 3,2 h.
+    assert dados.velocidade_da_cidade(_linhas()) == round(71 / 3.2, 1)
+    assert dados.velocidade_da_cidade(_linhas().iloc[0:0]) is None
+
+
+def test_tempo_parado_pesa_pelos_trechos():
+    # (50% x 10 + 0% x 8 + 100% x 2) / 20 trechos
+    assert dados.pct_parado_geral(_linhas()) == 35.0
+    assert dados.pct_parado_geral(_linhas().iloc[0:0]) is None
+
+
+def test_celula_vira_quadrado_de_0_01_grau():
+    quadrado = dados.celulas_como_quadrados(_celulas())["poligono"].iloc[0]
+
+    assert quadrado[0] == pytest.approx([-46.705, -23.525])
+    assert quadrado[2] == pytest.approx([-46.695, -23.515])
+
+
+def test_filtrar_linhas():
+    assert dados.filtrar_linhas(_onibus(), ["917H-10"])["prefixo"].tolist() == [90301]
+    assert len(dados.filtrar_linhas(_onibus(), [])) == 2
+
+
+def test_comando_do_painel_aponta_para_o_app():
+    linha = comando_painel(8501)
+
+    assert linha[:4] == [sys.executable, "-m", "streamlit", "run"]
+    assert Path(linha[4]) == APP and APP.exists()
+    assert linha[linha.index("--server.port") + 1] == "8501"
+
+
+# ------------------------------------------------------------------ página
+
+
+@pytest.fixture
+def pagina(monkeypatch):
+    st.cache_data.clear()
+    con = ConexaoFalsa()
+    monkeypatch.setattr(dados, "conexao_padrao", lambda: con)
+    yield AppTest.from_file(str(APP), default_timeout=60)
+    st.cache_data.clear()
+
+
+def _metricas(at: AppTest) -> dict[str, str]:
+    return {m.label: m.value for m in at.metric}
+
+
+def _mapa(at: AppTest) -> dict:
+    [mapa] = at.get("deck_gl_json_chart")
+    return json.loads(mapa.proto.json)
+
+
+def test_pagina_mostra_indicadores_mapa_e_graficos(pagina):
+    at = pagina.run()
+
+    assert not at.exception
+    assert not at.warning
+    assert _metricas(at) == {
+        "Ônibus no mapa": "2",
+        "Velocidade média": "22,2 km/h",
+        "Tempo parado": "35,0%",
+        "Atraso do GPS": "9,5 s",
+    }
+    camadas = {c["@@type"]: c for c in _mapa(at)["layers"]}
+    assert set(camadas) == {"PolygonLayer", "ScatterplotLayer"}
+    assert len(camadas["ScatterplotLayer"]["data"]) == 2
+    # A célula a 8 km/h fica na faixa mais escura; a de 27,5 km/h, na mais clara.
+    cores = [c["cor"] for c in camadas["PolygonLayer"]["data"]]
+    assert cores == [[14, 61, 126, 190], [132, 185, 243, 190]]
+    assert [s.value for s in at.subheader] == [
+        "Linhas mais lentas",
+        "Intervalo entre ônibus",
+        "Saúde dos dados nas últimas 24 horas",
+    ]
+    assert len(at.get("vega_lite_chart")) == 3
+
+
+def test_filtro_de_linha_vale_para_onibus_e_indicadores(pagina):
+    at = pagina.run()
+    at.multiselect(key="linhas").set_value(["917H-10"]).run()
+
+    assert not at.exception
+    metricas = _metricas(at)
+    assert metricas["Ônibus no mapa"] == "1"
+    assert metricas["Velocidade média"] == "30,0 km/h"
+    assert len({c["@@type"]: c for c in _mapa(at)["layers"]}["ScatterplotLayer"]["data"]) == 1
+
+
+def test_janela_muda_a_consulta(pagina):
+    at = pagina.run()
+    at.button_group(key="janela").set_value("24 horas").run()
+
+    assert not at.exception
+    sqls = dados.conexao_padrao().consultas
+    assert any("INTERVAL '24' HOUR" in s and "velocidade_linha_hora" in s for s in sqls)
+
+
+def test_sem_trino_a_pagina_avisa_e_nao_quebra(monkeypatch):
+    st.cache_data.clear()
+
+    def sem_trino():
+        raise ConnectionError("trino:8080 recusou a conexão")
+
+    monkeypatch.setattr(dados, "conexao_padrao", sem_trino)
+    at = AppTest.from_file(str(APP), default_timeout=60).run()
+    st.cache_data.clear()
+
+    assert not at.exception
+    assert len(at.warning) == 5
+    assert "recusou a conexão" in at.warning[0].value
+    assert _metricas(at)["Ônibus no mapa"] == "0"
+    assert _metricas(at)["Velocidade média"] == "—"
+    assert len(at.info) == 3

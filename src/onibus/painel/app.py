@@ -1,0 +1,411 @@
+"""Painel do lakehouse: mapa ao vivo e indicadores da gold.
+
+Rode com ``onibus painel`` (ou ``streamlit run src/onibus/painel/app.py``). Lê o Trino
+em ``TRINO_HOST``:``TRINO_PORT`` e se atualiza sozinho a cada 30 segundos.
+"""
+
+from __future__ import annotations
+
+import html
+import math
+
+import altair as alt
+import pandas as pd
+import pydeck as pdk
+import streamlit as st
+
+from onibus.painel import dados
+
+ATUALIZAR_A_CADA_S = 30
+CENTRO_SP = (-23.55, -46.63)
+TEXTO_SECUNDARIO = "#666666"
+AZUL, LARANJA = "#257de0", "#f47230"  # séries 1 e 2 da paleta categórica
+BRANCO = [255, 255, 255]
+# Velocidade -> cor da célula no mapa. Rampa sequencial de um só azul: mais escuro =
+# mais lento, que é onde o trânsito trava. Degraus validados como rampa ordinal (o mais
+# claro ainda tem 2:1 de contraste com o mapa). (limite superior em km/h, cor, legenda)
+FAIXAS_VELOCIDADE = [
+    (10, "#0e3d7e", "menos de 10 km/h"),
+    (15, "#1757ac", "10 a 15"),
+    (20, "#257de0", "15 a 20"),
+    (25, "#519ced", "20 a 25"),
+    (math.inf, "#84b9f3", "25 km/h ou mais"),
+]
+SEM_DADOS = (
+    "Ainda sem dados. A gold é atualizada pelo Dagster a cada 15 minutos (job atualizar_gold)."
+)
+
+
+def rgb(cor: str) -> list[int]:
+    return [int(cor[i : i + 2], 16) for i in (1, 3, 5)]
+
+
+def cor_da_velocidade(kmh: float | None) -> list[int]:
+    if kmh is None or pd.isna(kmh):
+        return [*rgb("#9c9c9c"), 150]
+    for limite, cor, _ in FAIXAS_VELOCIDADE:
+        if kmh < limite:
+            return [*rgb(cor), 190]
+    raise AssertionError("a última faixa é infinita")
+
+
+def _numero(valor: float | None, sufixo: str) -> str:
+    return "—" if valor is None or pd.isna(valor) else f"{valor:.1f}".replace(".", ",") + sufixo
+
+
+@st.cache_data(ttl=ATUALIZAR_A_CADA_S, show_spinner=False)
+def carregar(consulta: str, horas: int | None = None) -> pd.DataFrame:
+    funcao = getattr(dados, consulta)
+    con = dados.conexao_padrao()
+    return funcao(con) if horas is None else funcao(con, horas)
+
+
+# Colunas de cada consulta: com o Trino fora, a seção recebe uma tabela vazia com elas.
+COLUNAS = {
+    "onibus_agora": [
+        "prefixo",
+        "letreiro",
+        "sentido",
+        "nome_linha",
+        "latitude",
+        "longitude",
+        "horario",
+        "velocidade_kmh",
+    ],
+    "velocidade_por_celula": [
+        "latitude_celula",
+        "longitude_celula",
+        "deslocamentos",
+        "veiculos",
+        "linhas",
+        "velocidade_media_kmh",
+        "pct_parado",
+    ],
+    "velocidade_por_linha": [
+        "letreiro",
+        "sentido",
+        "nome_linha",
+        "deslocamentos",
+        "veiculos",
+        "km_percorridos",
+        "velocidade_media_kmh",
+        "pct_parado",
+    ],
+    "intervalos_por_linha": [
+        "letreiro",
+        "sentido",
+        "nome_linha",
+        "intervalos",
+        "observado_min",
+        "planejado_min",
+        "comboios",
+        "buracos",
+    ],
+    "qualidade_por_hora": [
+        "hora_local",
+        "posicoes_validas",
+        "posicoes_rejeitadas",
+        "pct_rejeitadas",
+        "pct_com_gtfs",
+        "defasagem_mediana_s",
+    ],
+}
+
+
+def tentar(consulta: str, horas: int | None = None) -> pd.DataFrame:
+    """Os dados da consulta; se ela falha (Trino fora, tabela ainda não criada), um aviso
+    e uma tabela vazia."""
+    try:
+        return carregar(consulta, horas)
+    except Exception as erro:  # qualquer falha vira aviso no painel
+        st.warning(f"Não deu para consultar {consulta}: {erro}")
+        return pd.DataFrame(columns=COLUNAS[consulta])
+
+
+# ------------------------------------------------------------------ seções
+
+
+def indicadores(onibus: pd.DataFrame, linhas: pd.DataFrame, qualidade: pd.DataFrame) -> None:
+    parado = dados.pct_parado_geral(linhas)
+    defasagem = None
+    if not qualidade.empty:
+        defasagem = qualidade["defasagem_mediana_s"].iloc[-1]
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(
+        "Ônibus no mapa",
+        f"{len(onibus):,}".replace(",", "."),
+        help=f"Última posição de cada ônibus nos {dados.MINUTOS_AO_VIVO} minutos mais recentes.",
+        border=True,
+    )
+    c2.metric(
+        "Velocidade média",
+        _numero(dados.velocidade_da_cidade(linhas), " km/h"),
+        help="Quilômetros percorridos divididos pelas horas rodando, na janela escolhida.",
+        border=True,
+    )
+    c3.metric(
+        "Tempo parado",
+        _numero(parado, "%"),
+        help="Parte dos trechos abaixo de 5 km/h, na janela escolhida.",
+        border=True,
+    )
+    c4.metric(
+        "Atraso do GPS",
+        _numero(defasagem, " s"),
+        help="Mediana, na hora mais recente, entre o GPS registrar a posição e a captura.",
+        border=True,
+    )
+
+
+def mapa(onibus: pd.DataFrame, celulas: pd.DataFrame) -> None:
+    camadas = []
+    if not celulas.empty:
+        celulas = dados.celulas_como_quadrados(celulas)
+        celulas["cor"] = celulas["velocidade_media_kmh"].map(cor_da_velocidade)
+        celulas["dica"] = [
+            f"<b>{_numero(v, ' km/h')}</b> em média<br/>{p:.0f}% do tempo parado<br/>"
+            f"{n} ônibus de {ln} linhas"
+            for v, p, n, ln in zip(
+                celulas["velocidade_media_kmh"],
+                celulas["pct_parado"],
+                celulas["veiculos"],
+                celulas["linhas"],
+                strict=True,
+            )
+        ]
+        camadas.append(
+            pdk.Layer(
+                "PolygonLayer",
+                data=celulas[["poligono", "cor", "dica"]],
+                get_polygon="poligono",
+                get_fill_color="cor",
+                get_line_color=BRANCO,
+                line_width_min_pixels=1,
+                stroked=True,
+                pickable=True,
+            )
+        )
+    if not onibus.empty:
+        onibus = onibus.copy()
+        onibus["dica"] = [
+            f"<b>{html.escape(str(letreiro))}</b> {html.escape(str(nome))}<br/>"
+            f"ônibus {prefixo} às {horario}<br/>{_numero(v, ' km/h')}"
+            for letreiro, nome, prefixo, horario, v in zip(
+                onibus["letreiro"],
+                onibus["nome_linha"],
+                onibus["prefixo"],
+                onibus["horario"],
+                onibus["velocidade_kmh"],
+                strict=True,
+            )
+        ]
+        camadas.append(
+            pdk.Layer(
+                "ScatterplotLayer",
+                data=onibus[["longitude", "latitude", "dica"]],
+                get_position=["longitude", "latitude"],
+                get_fill_color=rgb(LARANJA),
+                get_line_color=BRANCO,
+                stroked=True,
+                line_width_min_pixels=2,
+                get_radius=40,
+                radius_min_pixels=4,
+                radius_max_pixels=9,
+                pickable=True,
+            )
+        )
+    lat, lon = (
+        (onibus["latitude"].median(), onibus["longitude"].median())
+        if not onibus.empty
+        else CENTRO_SP
+    )
+    st.pydeck_chart(
+        pdk.Deck(
+            layers=camadas,
+            initial_view_state=pdk.ViewState(latitude=lat, longitude=lon, zoom=11),
+            # Mapa base gratuito da Carto (OpenStreetMap), sem chave.
+            map_style=pdk.map_styles.CARTO_LIGHT,
+            tooltip={"html": "{dica}"},
+        ),
+        height=520,
+    )
+    quadrados = " ".join(
+        f'<span style="display:inline-block;width:12px;height:12px;background:{cor};'
+        f'border-radius:2px;vertical-align:middle"></span>&nbsp;{rotulo}&emsp;'
+        for _, cor, rotulo in FAIXAS_VELOCIDADE
+    )
+    st.markdown(
+        f'<div style="color:{TEXTO_SECUNDARIO};font-size:0.85rem">'
+        f"Células de ~1 km pela velocidade média (mais escuro = mais lento):&emsp;{quadrados}"
+        f'<br/><span style="display:inline-block;width:10px;height:10px;background:{LARANJA};'
+        f'border:2px solid white;border-radius:50%;vertical-align:middle"></span>'
+        "&nbsp;última posição de cada ônibus</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def grafico_linhas_lentas(linhas: pd.DataFrame) -> None:
+    st.subheader("Linhas mais lentas")
+    st.caption(
+        "Quilômetros percorridos divididos pelas horas rodando. "
+        f"Só entram linhas com {dados.DESLOCAMENTOS_MINIMOS} trechos ou mais na janela."
+    )
+    lentas = dados.mais_lentas(linhas)
+    if lentas.empty:
+        st.info(SEM_DADOS)
+        return
+    grafico = (
+        alt.Chart(lentas)
+        .mark_bar(color=AZUL, cornerRadiusEnd=4, size=14)
+        .encode(
+            x=alt.X("velocidade_media_kmh:Q", title="velocidade média (km/h)"),
+            y=alt.Y(
+                "linha:N", sort="x", title=None, axis=alt.Axis(labelLimit=280, labelOverlap=False)
+            ),
+            tooltip=[
+                alt.Tooltip("linha:N", title="Linha"),
+                alt.Tooltip("velocidade_media_kmh:Q", title="km/h", format=".1f"),
+                alt.Tooltip("pct_parado:Q", title="% parado", format=".0f"),
+                alt.Tooltip("veiculos:Q", title="Ônibus"),
+                alt.Tooltip("km_percorridos:Q", title="km percorridos", format=".1f"),
+            ],
+        )
+        .properties(height=max(120, 30 * len(lentas)))
+    )
+    st.altair_chart(grafico, width="stretch")
+    with st.expander("Ver tabela"):
+        st.dataframe(
+            lentas[["linha", "velocidade_media_kmh", "pct_parado", "veiculos", "km_percorridos"]],
+            hide_index=True,
+        )
+
+
+def grafico_intervalos(intervalos: pd.DataFrame) -> None:
+    st.subheader("Intervalo entre ônibus")
+    st.caption(
+        "Linhas cujo intervalo observado mais passa do planejado pela SPTrans. "
+        "Comboio: menos de 1/4 do planejado; buraco: mais que o dobro."
+    )
+    irregulares = dados.mais_irregulares(intervalos)
+    if irregulares.empty:
+        st.info(SEM_DADOS + " O intervalo depende de ônibus passando pelo ponto de controle.")
+        return
+    longo = irregulares.melt(
+        id_vars=["linha", "comboios", "buracos", "intervalos"],
+        value_vars=["observado_min", "planejado_min"],
+        var_name="serie",
+        value_name="minutos",
+    )
+    longo["serie"] = longo["serie"].map(
+        {"observado_min": "Observado", "planejado_min": "Planejado"}
+    )
+    ordem = irregulares.sort_values("razao", ascending=False)["linha"].tolist()
+    base = alt.Chart(longo).encode(
+        y=alt.Y(
+            "linha:N", sort=ordem, title=None, axis=alt.Axis(labelLimit=280, labelOverlap=False)
+        )
+    )
+    ligacao = base.mark_rule(color="#c4c4c4", strokeWidth=2).encode(
+        x=alt.X("min(minutos):Q", title="minutos entre um ônibus e o seguinte"),
+        x2="max(minutos):Q",
+    )
+    pontos = base.mark_circle(size=90, opacity=1, stroke="white", strokeWidth=2).encode(
+        x="minutos:Q",
+        color=alt.Color(
+            "serie:N",
+            scale=alt.Scale(domain=["Observado", "Planejado"], range=[AZUL, LARANJA]),
+            legend=alt.Legend(title=None, orient="top"),
+        ),
+        tooltip=[
+            alt.Tooltip("linha:N", title="Linha"),
+            alt.Tooltip("serie:N", title="Intervalo"),
+            alt.Tooltip("minutos:Q", title="Minutos", format=".1f"),
+            alt.Tooltip("comboios:Q", title="Comboios"),
+            alt.Tooltip("buracos:Q", title="Buracos"),
+        ],
+    )
+    st.altair_chart(
+        (ligacao + pontos).properties(height=max(120, 34 * len(irregulares))), width="stretch"
+    )
+    with st.expander("Ver tabela"):
+        st.dataframe(
+            irregulares[
+                ["linha", "observado_min", "planejado_min", "comboios", "buracos", "intervalos"]
+            ],
+            hide_index=True,
+        )
+
+
+def grafico_qualidade(qualidade: pd.DataFrame) -> None:
+    st.subheader("Saúde dos dados nas últimas 24 horas")
+    if qualidade.empty:
+        st.info(SEM_DADOS)
+        return
+    grafico = (
+        alt.Chart(qualidade)
+        .mark_line(color=AZUL, strokeWidth=2, point=alt.OverlayMarkDef(size=64, color=AZUL))
+        .encode(
+            x=alt.X("hora_local:T", title=None, axis=alt.Axis(format="%H:%M")),
+            y=alt.Y("pct_rejeitadas:Q", title="% de posições rejeitadas"),
+            tooltip=[
+                alt.Tooltip("hora_local:T", title="Hora", format="%d/%m %H:%M"),
+                alt.Tooltip("pct_rejeitadas:Q", title="% rejeitadas", format=".2f"),
+                alt.Tooltip("posicoes_validas:Q", title="Válidas", format=","),
+                alt.Tooltip("posicoes_rejeitadas:Q", title="Rejeitadas", format=","),
+                alt.Tooltip("pct_com_gtfs:Q", title="% com GTFS", format=".1f"),
+                alt.Tooltip("defasagem_mediana_s:Q", title="Atraso do GPS (s)", format=".1f"),
+            ],
+        )
+        .properties(height=220)
+    )
+    st.altair_chart(grafico, width="stretch")
+    with st.expander("Ver tabela"):
+        st.dataframe(qualidade, hide_index=True)
+
+
+# ------------------------------------------------------------------ página
+
+
+@st.fragment(run_every=ATUALIZAR_A_CADA_S)
+def painel() -> None:
+    filtro_janela, filtro_linhas = st.columns([1, 3])
+    rotulo = filtro_janela.segmented_control(
+        "Últimas", list(dados.JANELAS), default="1 hora", required=True, key="janela"
+    )
+    horas = dados.JANELAS[rotulo]
+
+    onibus = tentar("onibus_agora")
+    celulas = tentar("velocidade_por_celula", horas)
+    linhas = tentar("velocidade_por_linha", horas)
+    intervalos = tentar("intervalos_por_linha", horas)
+    qualidade = tentar("qualidade_por_hora")
+
+    opcoes = sorted(set(onibus["letreiro"]) | set(linhas["letreiro"]))
+    escolhidas = filtro_linhas.multiselect(
+        "Linhas", opcoes, placeholder="Todas as linhas", key="linhas"
+    )
+    onibus = dados.filtrar_linhas(onibus, escolhidas)
+    linhas = dados.filtrar_linhas(linhas, escolhidas)
+    intervalos = dados.filtrar_linhas(intervalos, escolhidas)
+
+    indicadores(onibus, linhas, qualidade)
+    if not onibus.empty:
+        st.caption(f"Posição mais recente às {onibus['horario'].max()} (horário de Brasília).")
+    # O mapa mostra a cidade inteira por célula; o filtro de linhas vale para os ônibus.
+    mapa(onibus, celulas)
+
+    esquerda, direita = st.columns(2)
+    with esquerda:
+        grafico_linhas_lentas(linhas)
+    with direita:
+        grafico_intervalos(intervalos)
+    grafico_qualidade(qualidade)
+
+
+st.set_page_config(page_title="Ônibus de SP ao vivo", page_icon="🚌", layout="wide")
+st.title("Ônibus de SP ao vivo")
+st.caption(
+    "Posições GPS da API Olho Vivo (SPTrans) processadas pelo lakehouse: o mapa lê a "
+    f"camada silver e os indicadores, a gold. Atualiza sozinho a cada {ATUALIZAR_A_CADA_S} s."
+)
+painel()
