@@ -92,3 +92,43 @@ def test_ultima_linha_pela_metade_e_ignorada(tmp_path, caplog):
 
     assert list(ler_gravacao(caminho)) == [(momento, {"hr": "07:00", "l": []})]
     assert "linha 2" in caplog.text
+
+
+def _gravacao(caminho, passo_s: float, capturas: int = 6):
+    inicio = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
+    with abrir_para_gravar(caminho) as arquivo:
+        for i in range(capturas):
+            momento = inicio + timedelta(seconds=passo_s * i)
+            veiculo = {"p": 1, "ta": momento.strftime("%Y-%m-%dT%H:%M:%SZ"), "py": -23.5 - i / 1e4}
+            anexar_captura(arquivo, momento, {"hr": "07:00", "l": [{"vs": [veiculo]}]})
+    return caminho
+
+
+def _maior_adiantamento(caminho, periodo_s: float, ciclos: int) -> timedelta:
+    """Reproduz ``ciclos`` capturas com o produtor chamando a cada ``periodo_s`` segundos e
+    devolve o quanto o horário reproduzido chegou à frente do relógio."""
+    agora = datetime(2027, 1, 5, 12, 0, tzinfo=UTC)
+    relogio = {"agora": agora}
+    fonte = FonteGravacao(caminho, relogio=lambda: relogio["agora"])
+    maior = timedelta(0)
+    for _ in range(ciclos):
+        capturado_em, _ = fonte.capturar()
+        maior = max(maior, capturado_em - relogio["agora"])
+        relogio["agora"] += timedelta(seconds=periodo_s)
+    return maior
+
+
+def test_reproducao_no_ritmo_da_gravacao_nao_se_adianta_ao_relogio(tmp_path):
+    # Um dia de capturas a cada 30 s, gravadas também a cada 30 s (o `gravar` desconta o
+    # tempo da chamada à API, como o produtor): o horário reproduzido é o do relógio.
+    um_dia = 24 * 60 * 2
+    gravacao = _gravacao(tmp_path / "ritmo.jsonl", passo_s=30)
+    assert _maior_adiantamento(gravacao, periodo_s=30, ciclos=um_dia) == timedelta(0)
+    # Uma volta mais lenta que a gravação também não: cada volta recomeça no relógio.
+    assert _maior_adiantamento(gravacao, periodo_s=31, ciclos=um_dia) == timedelta(0)
+
+    # Gravação antiga, com 2 s da API somados a cada intervalo: 2 s x 2.880 capturas,
+    # cerca de 1 h 36 min à frente do relógio em um dia.
+    antiga = _gravacao(tmp_path / "antiga.jsonl", passo_s=32)
+    adiantamento = _maior_adiantamento(antiga, periodo_s=30, ciclos=um_dia)
+    assert timedelta(hours=1, minutes=35) < adiantamento < timedelta(hours=1, minutes=37)

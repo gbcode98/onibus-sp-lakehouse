@@ -80,6 +80,34 @@ unit_tests:
           comboios: 1
           buracos: 0
 
+  - name: headway_planejado_pela_hora_de_partida
+    description: >
+      O plano é de 10 min até as 9h e de 20 min a partir das 9h (horário de SP). As
+      passagens são às 9:05, 9:09 e 9:30, de ônibus que partiram às 8:45, 8:49 e 9:10. O
+      intervalo de 4 min é de um ônibus que partiu às 8:49, com 10 min planejados: não é
+      comboio (pela hora da passagem, com 20 min, seria). O de 21 min é de quem partiu às
+      9:10, com 20 min planejados: não é buraco. O planejado da hora é a média, 15 min.
+    model: headway_linha_hora
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_passagens')
+        rows:
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:05:00 UTC", partida_em: "2026-12-19 11:45:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:09:00 UTC", partida_em: "2026-12-19 11:49:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:30:00 UTC", partida_em: "2026-12-19 12:10:00 UTC"}
+      - input: ref('stg_frequencias')
+        rows:
+          - {trip_id: "8000-10-0", hora: 8, intervalo_s: 600}
+          - {trip_id: "8000-10-0", hora: 9, intervalo_s: 1200}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "8000-10-0", nome_linha: "Term. Lapa - Pça. Ramos De Azevedo"}
+    expect:
+      rows:
+        - {letreiro: "8000-10", hora: 9, intervalos: 2, headway_medio_min: 12.5, headway_planejado_min: 15.0, comboios: 0, buracos: 0}
+
   - name: headway_incremental_usa_a_passagem_anterior
     description: >
       Incremental. A janela começa às 13:00 UTC (10:00 em SP). A primeira passagem dela,

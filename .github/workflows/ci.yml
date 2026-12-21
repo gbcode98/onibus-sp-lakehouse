@@ -111,8 +111,8 @@ jobs:
           test "$andando" -gt 0
       - name: Gold incremental e manutenção do Iceberg juntas na fila
         # As duas levam a tag lakehouse/escrita=trino (limite 1): a fila tem de rodar uma depois
-        # da outra. A gold vai pelo caminho incremental (DELETE da janela + INSERT); a manutenção
-        # compacta o resultado.
+        # da outra. A gold vai pelo caminho incremental (a janela trocada num MERGE só); a
+        # manutenção compacta o resultado.
         run: |
           ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
           read -r gold2 manutencao <<< "$(ci lancar atualizar_gold manutencao_iceberg)"
@@ -121,7 +121,7 @@ jobs:
           ci verificacoes $gold2
           ci manutencao $manutencao
           docker compose logs dagster-daemon | grep "incremental model intermediario.int_deslocamentos" \
-            | grep "INSERT"
+            | grep "MERGE"
       - name: Alerta de job com falha
         run: |
           ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }

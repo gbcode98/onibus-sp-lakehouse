@@ -294,3 +294,37 @@ def test_bronze_descarrega_por_tempo(kafka, catalogo):
 
 def test_resumo_de_tabela_vazia(catalogo):
     assert resumo(garantir_tabela(catalogo))["registros"] == 0
+
+
+def test_gravar_desconta_o_tempo_da_captura(monkeypatch, tmp_path):
+    # Cada captura leva 2 s: a espera seguinte é de 28 s, e o espaçamento gravado fica em
+    # 30 s, o mesmo do produtor (senão a reprodução se adianta ao relógio).
+    import argparse
+
+    from onibus import cli
+
+    relogio = {"t": 0.0}
+    esperas: list[float] = []
+
+    class FonteLenta:
+        def capturar(self):
+            relogio["t"] += 2
+            return datetime(2026, 12, 19, 10, 0, tzinfo=UTC), {"hr": "07:00", "l": []}
+
+    class ParadaFalsa:
+        def __call__(self):
+            return False
+
+        def esperar(self, segundos):
+            esperas.append(segundos)
+            relogio["t"] += segundos
+
+    monkeypatch.setattr(cli.time, "monotonic", lambda: relogio["t"])
+    monkeypatch.setattr(cli, "_fonte", lambda *_: FonteLenta())
+    monkeypatch.setattr(cli, "Parada", ParadaFalsa)
+
+    saida = tmp_path / "g.jsonl"
+    cli.cmd_gravar(argparse.Namespace(minutos=2, intervalo=30, saida=saida))
+
+    assert esperas == [28.0, 28.0, 28.0, 28.0]
+    assert len(saida.read_text(encoding="utf-8").splitlines()) == 4
