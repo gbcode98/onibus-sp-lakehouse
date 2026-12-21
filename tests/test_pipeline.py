@@ -328,3 +328,35 @@ def test_gravar_desconta_o_tempo_da_captura(monkeypatch, tmp_path):
 
     assert esperas == [28.0, 28.0, 28.0, 28.0]
     assert len(saida.read_text(encoding="utf-8").splitlines()) == 4
+
+
+def test_resumo_soma_os_lotes_sem_ler_tudo_de_uma_vez(catalogo):
+    # Três gravações viram três arquivos, lidos em lotes: os números somam todos eles.
+    import pyarrow as pa
+
+    esquema = pa.schema(
+        [
+            ("prefixo", pa.string()),
+            ("motivo", pa.string()),
+            ("capturado_em", pa.timestamp("us", tz="UTC")),
+        ]
+    )
+    catalogo.create_namespace_if_not_exists("silver")
+    tabela = catalogo.create_table("silver.rejeitadas_teste", schema=esquema)
+    lotes = [
+        (["1", "2"], ["sem_prefixo", "json_invalido"], [AGORA, AGORA]),
+        ([None, "2"], ["sem_prefixo", "sem_prefixo"], [AGORA, AGORA.replace(hour=16)]),
+        (["3"], ["posicao_no_futuro"], [AGORA.replace(hour=9)]),
+    ]
+    for prefixos, motivos, capturas in lotes:
+        tabela.append(
+            pa.table({"prefixo": prefixos, "motivo": motivos, "capturado_em": capturas}, esquema)
+        )
+
+    numeros = resumo(catalogo.load_table("silver.rejeitadas_teste"))
+    assert numeros["registros"] == 5
+    assert numeros["snapshots"] == 3
+    assert numeros["veiculos"] == 3  # o nulo não conta
+    assert numeros["primeira_captura"] == AGORA.replace(hour=9).isoformat()
+    assert numeros["ultima_captura"] == AGORA.replace(hour=16).isoformat()
+    assert numeros["motivos"] == {"sem_prefixo": 3, "json_invalido": 1, "posicao_no_futuro": 1}

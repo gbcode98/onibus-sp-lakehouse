@@ -8,13 +8,18 @@ models:
       - unique:
           arguments:
             column_name: "prefixo || '|' || cast(posicao_em as varchar)"
+          config:
+            where: "posicao_em >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
     columns:
       - name: intervalo_s
         description: Segundos entre as duas posições (10 a 300).
       - name: velocidade_kmh
         description: Distância / intervalo. Acima de `velocidade_maxima_kmh` é salto de GPS.
       - name: velocidade_plausivel
-        data_tests: [not_null]
+        data_tests:
+          - not_null:
+              config:
+                where: "posicao_em >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
 
   - name: int_pontos_controle
     description: >
@@ -35,8 +40,11 @@ models:
       - unique:
           arguments:
             column_name: "prefixo || '|' || shape_id || '|' || cast(passagem_em as varchar)"
+          config:
+            where: "passagem_em >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
     columns:
       - name: passagem_em
+        # Sem filtro: é a coluna de partição, e o Iceberg lê só a partição dos nulos.
         data_tests: [not_null]
       - name: distancia_minima_m
         description: >

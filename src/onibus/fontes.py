@@ -10,7 +10,7 @@ import copy
 import gzip
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Protocol
@@ -54,30 +54,44 @@ class FonteGravacao:
     isso, a captura i de uma volta teria o mesmo horário da captura i+1 da anterior,
     com outra coordenada, e a deduplicação por veículo + horário deixaria os ônibus
     parados.
+
+    O arquivo é lido uma captura por vez, a cada volta: uma gravação de um dia (milhares de
+    capturas com milhares de ônibus cada) não precisa caber na memória.
     """
 
     def __init__(self, caminho: Path | str, relogio: Callable[[], datetime] = agora) -> None:
-        self._capturas = list(ler_gravacao(caminho))
-        if not self._capturas:
+        self._caminho = caminho
+        # Primeira passada: só os horários (e os avisos de linha inválida, uma vez).
+        momentos = [capturado_em for capturado_em, _ in ler_gravacao(caminho)]
+        if not momentos:
             raise ValueError(f"Gravação vazia: {caminho}")
+        self._total = len(momentos)
+        self._primeira = momentos[0]
+        passo = momentos[1] - momentos[0] if len(momentos) > 1 else timedelta(0)
+        # Tempo de gravação que uma volta ocupa: da primeira captura até a vez da seguinte.
+        self._duracao_volta = momentos[-1] - momentos[0] + passo
         self._relogio = relogio
         self._indice = 0
         self._delta = timedelta(0)
-        primeira, ultima = self._capturas[0][0], self._capturas[-1][0]
-        passo = self._capturas[1][0] - primeira if len(self._capturas) > 1 else timedelta(0)
-        # Tempo de gravação que uma volta ocupa: da primeira captura até a vez da seguinte.
-        self._duracao_volta = ultima - primeira + passo
         self._proxima_volta: datetime | None = None
+        self._leitura: Generator[Captura, None, None] | None = None
 
     def capturar(self) -> Captura:
         if self._indice == 0:
             inicio = self._relogio()
             if self._proxima_volta is not None:
                 inicio = max(inicio, self._proxima_volta)
-            self._delta = inicio - self._capturas[0][0]
+            self._delta = inicio - self._primeira
             self._proxima_volta = inicio + self._duracao_volta
-        capturado_em, resposta = self._capturas[self._indice]
-        self._indice = (self._indice + 1) % len(self._capturas)
+            self._leitura = ler_gravacao(self._caminho, avisar=False)
+        assert self._leitura is not None
+        try:
+            capturado_em, resposta = next(self._leitura)
+        except StopIteration:
+            raise RuntimeError(f"A gravação {self._caminho} mudou durante a reprodução") from None
+        self._indice = (self._indice + 1) % self._total
+        if self._indice == 0:
+            self._leitura.close()  # fecha o arquivo antes da próxima volta
         return capturado_em + self._delta, deslocar(resposta, self._delta)
 
 
@@ -100,9 +114,9 @@ def _abrir(caminho: Path, modo: str) -> IO[str]:
     return caminho.open(modo, encoding="utf-8")
 
 
-def ler_gravacao(caminho: Path | str) -> Iterator[Captura]:
-    """Lê as capturas. Uma gravação interrompida (``.gz`` sem o final, última linha pela
-    metade) não se perde: fica o que foi lido até ali, com um aviso."""
+def ler_gravacao(caminho: Path | str, avisar: bool = True) -> Generator[Captura, None, None]:
+    """Lê as capturas, uma por vez. Uma gravação interrompida (``.gz`` sem o final, última
+    linha pela metade) não se perde: fica o que foi lido até ali, com um aviso."""
     with _abrir(Path(caminho), "r") as arquivo:
         numero = 0
         try:
@@ -114,11 +128,17 @@ def ler_gravacao(caminho: Path | str) -> Iterator[Captura]:
                     captura = datetime.fromisoformat(registro["capturado_em"])
                     resposta = registro["resposta"]
                 except (ValueError, KeyError, TypeError):
-                    log.warning("%s: linha %d incompleta ou inválida, ignorada", caminho, numero)
+                    if avisar:
+                        log.warning(
+                            "%s: linha %d incompleta ou inválida, ignorada", caminho, numero
+                        )
                     continue
                 yield captura, resposta
         except EOFError:
-            log.warning("%s termina no meio (gravação interrompida?): uso o que foi lido", caminho)
+            if avisar:
+                log.warning(
+                    "%s termina no meio (gravação interrompida?): uso o que foi lido", caminho
+                )
 
 
 def anexar_captura(arquivo: IO[str], capturado_em: datetime, resposta: dict[str, Any]) -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from conftest import GRAVACAO_EXEMPLO
 
 from onibus.fontes import FonteGravacao, abrir_para_gravar, anexar_captura, deslocar, ler_gravacao
@@ -132,3 +133,34 @@ def test_reproducao_no_ritmo_da_gravacao_nao_se_adianta_ao_relogio(tmp_path):
     antiga = _gravacao(tmp_path / "antiga.jsonl", passo_s=32)
     adiantamento = _maior_adiantamento(antiga, periodo_s=30, ciclos=um_dia)
     assert timedelta(hours=1, minutes=35) < adiantamento < timedelta(hours=1, minutes=37)
+
+
+def test_reproducao_le_o_arquivo_a_cada_volta_sem_guardar_as_capturas(tmp_path, caplog):
+    caminho = _gravacao(tmp_path / "longa.jsonl", passo_s=30, capturas=3)
+    with caminho.open("a", encoding="utf-8") as arquivo:
+        arquivo.write("{linha quebrada\n")
+    relogio = {"agora": datetime(2027, 1, 5, 12, 0, tzinfo=UTC)}
+    fonte = FonteGravacao(caminho, relogio=lambda: relogio["agora"])
+
+    primeira_volta = [fonte.capturar()[1]["l"][0]["vs"][0]["py"] for _ in range(3)]
+    # As capturas não ficam na memória: a volta seguinte relê o arquivo (aqui, já trocado).
+    with caminho.open("w", encoding="utf-8") as arquivo:
+        for linha in _gravacao(tmp_path / "outra.jsonl", passo_s=30, capturas=3).open():
+            arquivo.write(linha.replace('"py": -23.5', '"py": -24.5'))
+    segunda_volta = [fonte.capturar()[1]["l"][0]["vs"][0]["py"] for _ in range(3)]
+
+    assert primeira_volta == [-23.5, -23.5001, -23.5002]
+    assert segunda_volta == [-24.5, -24.5001, -24.5002]
+    # O aviso da linha quebrada sai uma vez, na leitura inicial, e não a cada volta.
+    assert sum("linha 4 incompleta" in m for m in caplog.messages) == 1
+
+
+def test_gravacao_que_encolhe_durante_a_reproducao_da_erro_claro(tmp_path):
+    caminho = _gravacao(tmp_path / "g.jsonl", passo_s=30, capturas=3)
+    fonte = FonteGravacao(caminho)
+    for _ in range(3):  # uma volta inteira
+        fonte.capturar()
+    caminho.write_text("", encoding="utf-8")  # a volta seguinte relê o arquivo, agora vazio
+
+    with pytest.raises(RuntimeError, match="mudou durante a reprodução"):
+        fonte.capturar()

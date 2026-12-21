@@ -5,10 +5,15 @@ models:
       - unique:
           arguments:
             column_name: "letreiro || '|' || cast(sentido as varchar) || '|' || cast(data as varchar) || '|' || cast(hora as varchar)"
+          config:
+            where: "inicio_hora >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
     columns:
       - name: velocidade_media_kmh
         description: Distância total / tempo total dos deslocamentos plausíveis.
-        data_tests: [not_null]
+        data_tests:
+          - not_null:
+              config:
+                where: "inicio_hora >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
       - name: velocidade_mediana_kmh
         description: Mediana das velocidades de cada deslocamento.
       - name: pct_parado
@@ -20,6 +25,8 @@ models:
       - unique:
           arguments:
             column_name: "cast(latitude_celula as varchar) || '|' || cast(longitude_celula as varchar) || '|' || cast(data as varchar) || '|' || cast(hora as varchar)"
+          config:
+            where: "inicio_hora >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
 
   - name: headway_linha_hora
     description: >
@@ -29,6 +36,8 @@ models:
       - unique:
           arguments:
             column_name: "letreiro || '|' || cast(sentido as varchar) || '|' || cast(data as varchar) || '|' || cast(hora as varchar)"
+          config:
+            where: "inicio_hora >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
     columns:
       - name: coeficiente_variacao
         description: Desvio padrão / média dos intervalos. Perto de 0 = ônibus bem espaçados.
@@ -43,6 +52,8 @@ models:
       - unique:
           arguments:
             column_name: "cast(data as varchar) || '|' || cast(hora as varchar)"
+          config:
+            where: "inicio_hora >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
 
 unit_tests:
   - name: headway_comparado_ao_planejado
