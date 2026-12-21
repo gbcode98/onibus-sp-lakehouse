@@ -3,7 +3,8 @@
 1. O modelo recebe as tabelas da gold, as regras e alguns exemplos e devolve o SQL e uma
    frase dizendo o que ele calcula (ou SQL vazio, se a pergunta não tem como ser respondida).
 2. O SQL passa pela trava (:mod:`onibus.perguntas.validacao`) e roda no Trino com o
-   usuário ``perguntas``, que só lê a gold, com tempo máximo de execução.
+   usuário ``perguntas``, que só lê a gold (no catálogo só de leitura), com tempo máximo de
+   execução.
 3. Se a trava recusa ou o Trino dá erro, o erro volta para o modelo corrigir.
 4. Com o resultado, o modelo escreve a resposta em uma ou duas frases.
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Protocol
 
 import pandas as pd
@@ -24,7 +26,7 @@ from onibus.perguntas.modelo import (
     URL_PADRAO,
     ClienteOllama,
 )
-from onibus.perguntas.validacao import SqlRecusado, validar
+from onibus.perguntas.validacao import CATALOGO_TRINO, SqlRecusado, validar
 
 TAMANHO_MAXIMO_DA_PERGUNTA = 300
 TENTATIVAS = 2
@@ -57,7 +59,8 @@ Tabelas disponíveis (só estas):
 {tabelas}
 
 Regras:
-1. Escreva só um SELECT (pode usar WITH). Escreva sempre gold. antes do nome da tabela.
+1. Escreva só um SELECT e prefira uma consulta só, sem WITH, como nos exemplos. Escreva \
+sempre gold. antes do nome da tabela.
 2. As colunas data e hora já estão no horário de São Paulo.
 3. Os dados podem estar atrasados ou ser de uma gravação: "agora", "hoje" e "na última \
 hora" contam a partir do dado mais recente da tabela, nunca de current_timestamp ou \
@@ -66,6 +69,9 @@ current_date.
    - hoje: data = (SELECT max(data) FROM gold.TABELA)
    - sem período na pergunta: as últimas 24 horas, \
 inicio_hora >= (SELECT max(inicio_hora) FROM gold.TABELA) - INTERVAL '24' HOUR
+   - "em cada hora", "por hora", "que hora do dia": GROUP BY data, hora (uma linha por \
+hora), nas últimas 24 horas. Para a cidade toda, só data e hora no GROUP BY (sem linha nem \
+célula).
 4. Cada linha das tabelas é uma hora. Para juntar várias horas, some as contagens \
 (deslocamentos, intervalos, comboios, buracos, posicoes_validas, cada coluna de motivo de \
 recusa...) e faça a média \
@@ -136,8 +142,15 @@ EXEMPLOS = [
 RESUMIR = """\
 Você explica, em português, o resultado de uma consulta sobre os ônibus de São Paulo. \
 Responda à pergunta em uma ou duas frases curtas, citando os números do resultado. Use \
-só o que está no resultado; não invente nada. Responda só com o JSON {"resposta": "..."}."""
+só o que está no resultado; não invente nada e copie datas, horas e números exatamente como \
+aparecem nele. Responda só com o JSON {"resposta": "..."}."""
 SEM_DADOS = "Não há dados para isso no período."
+# Só "corrija" não basta: o modelo pequeno devolvia o mesmo SQL quebrado.
+CORRIGIR = (
+    "Esse SQL não funcionou: {erro}.\nCorrija e devolva o JSON de novo. Confira se cada coluna "
+    "usada existe na tabela de onde ela vem (no WITH ou na subconsulta, ela precisa estar no "
+    "SELECT) e prefira uma consulta só, sem WITH, como nos exemplos."
+)
 
 
 class ConsultaInvalida(RuntimeError):
@@ -173,7 +186,7 @@ class TrinoPerguntas:
     def __init__(self, host: str, porta: int) -> None:
         from onibus.painel.dados import Trino
 
-        self._trino = Trino(host, porta, USUARIO_TRINO, PROPRIEDADES_DA_SESSAO)
+        self._trino = Trino(host, porta, USUARIO_TRINO, PROPRIEDADES_DA_SESSAO, CATALOGO_TRINO)
 
     def consultar(self, sql: str) -> pd.DataFrame:
         from trino.exceptions import TrinoQueryError
@@ -230,7 +243,7 @@ def perguntar(
             {"role": "assistant", "content": json.dumps(saida, ensure_ascii=False)},
             {
                 "role": "user",
-                "content": f"Esse SQL não funcionou: {erro}. Corrija e devolva o JSON de novo.",
+                "content": CORRIGIR.format(erro=erro),
             },
         ]
     return Resposta(pergunta, explicacao, sql_do_modelo, tentativas=tentativas, erro=erro)
@@ -241,11 +254,12 @@ def _resumir(modelo: Modelo, pergunta: str, explicacao: str, dados: pd.DataFrame
     if dados.empty:
         # Sem linhas não há o que resumir (e o modelo não precisa adivinhar).
         return SEM_DADOS
+    mostrar = _datas_e_horas_por_extenso(dados.head(LINHAS_PARA_O_RESUMO))
     if len(dados) == 1:
         # Uma linha com muitas colunas: em CSV, o modelo pequeno troca os números de lugar.
-        tabela = "".join(f"{coluna}: {valor}\n" for coluna, valor in dados.iloc[0].items())
+        tabela = "".join(f"{coluna}: {valor}\n" for coluna, valor in mostrar.iloc[0].items())
     else:
-        tabela = dados.head(LINHAS_PARA_O_RESUMO).to_csv(index=False)
+        tabela = mostrar.to_csv(index=False, lineterminator="\n")
     if len(dados) > LINHAS_PARA_O_RESUMO:
         tabela += f"(mais {len(dados) - LINHAS_PARA_O_RESUMO} linhas não mostradas)\n"
     mensagens = [
@@ -261,6 +275,28 @@ def _resumir(modelo: Modelo, pergunta: str, explicacao: str, dados: pd.DataFrame
     except Exception:  # o resultado já está na mão: a frase é um extra
         return None
     return texto or None
+
+
+def _datas_e_horas_por_extenso(dados: pd.DataFrame) -> pd.DataFrame:
+    """Datas em dd/mm/aaaa e a coluna hora como "15h" (com "2026-12-21" e "hora: 15" lado a
+    lado, o modelo pequeno escreveu "15 de dezembro")."""
+    dados = dados.copy()
+    for coluna in dados.columns:
+        valores = dados[coluna]
+        if pd.api.types.is_datetime64_any_dtype(valores):
+            valores = valores.dt.to_pydatetime()
+            valores = pd.Series(valores, index=dados.index, dtype=object)
+        if coluna == "hora" and pd.api.types.is_integer_dtype(valores):
+            dados[coluna] = valores.map(lambda h: f"{h}h")
+        elif len(valores) and valores.map(lambda v: isinstance(v, date)).all():
+            dados[coluna] = valores.map(_data_por_extenso)
+    return dados
+
+
+def _data_por_extenso(valor: date) -> str:
+    if isinstance(valor, datetime) and (valor.hour, valor.minute) != (0, 0):
+        return valor.strftime("%d/%m/%Y %H:%M")
+    return valor.strftime("%d/%m/%Y")
 
 
 def _resumir_erro(texto: str) -> str:

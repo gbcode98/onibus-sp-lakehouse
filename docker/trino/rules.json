@@ -1,6 +1,6 @@
 {
   "catalogs": [
-    {"user": "perguntas", "catalog": "lakehouse", "allow": "read-only"},
+    {"user": "perguntas", "catalog": "leitura", "allow": "read-only"},
     {"user": "perguntas", "allow": "none"},
     {"allow": "all"}
   ],
@@ -9,7 +9,7 @@
     {"owner": true}
   ],
   "tables": [
-    {"user": "perguntas", "catalog": "lakehouse", "schema": "gold", "privileges": ["SELECT"]},
+    {"user": "perguntas", "catalog": "leitura", "schema": "gold", "privileges": ["SELECT"]},
     {"user": "perguntas", "privileges": []},
     {"privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP", "GRANT_SELECT"]}
   ],

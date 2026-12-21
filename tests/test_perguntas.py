@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date, datetime
 
 import httpx
 import pandas as pd
@@ -30,8 +31,14 @@ def test_tabela_sem_esquema_ganha_gold():
 
 
 def test_catalogo_e_maiusculas_sao_aceitos():
-    sql = validar('SELECT 1 FROM LAKEHOUSE."GOLD".Headway_Linha_Hora')
+    sql = validar('SELECT 1 FROM LEITURA."GOLD".Headway_Linha_Hora')
     assert "LIMIT" in sql
+
+
+def test_outro_catalogo_e_recusado():
+    # O usuário "perguntas" só enxerga o catálogo leitura (só de leitura).
+    with pytest.raises(SqlRecusado, match="tabela não permitida"):
+        validar("SELECT 1 FROM lakehouse.gold.qualidade_hora")
 
 
 @pytest.mark.parametrize(
@@ -292,8 +299,11 @@ def test_erro_do_trino_volta_para_o_modelo_e_desiste_depois_das_tentativas():
     assert r.tentativas == 2
     assert r.sql == "SELECT outra_que_nao_existe FROM gold.qualidade_hora"
     assert r.erro == "o Trino deu erro: line 1:8: Column 'outra_que_nao_existe' cannot be resolved"
-    assert "'coluna_que_nao_existe' cannot be resolved" in modelo.conversas[1][-1]["content"]
-    assert "detalhes" not in modelo.conversas[1][-1]["content"]
+    correcao = modelo.conversas[1][-1]["content"]
+    assert "'coluna_que_nao_existe' cannot be resolved" in correcao
+    assert "detalhes" not in correcao
+    # Só "corrija" não basta: o modelo pequeno repetia o mesmo SQL.
+    assert "Confira se cada coluna usada existe" in correcao and "sem WITH" in correcao
 
 
 def test_trino_fora_do_ar_nao_vira_tentativa():
@@ -321,6 +331,34 @@ def test_resultado_de_uma_linha_vai_para_o_resumo_coluna_a_coluna():
     modelo = ModeloFalso({"explicacao": "x", "sql": SQL_LENTAS}, {"resposta": "ok"})
     perguntar("Quantas recusadas?", modelo, ConexaoFalsa(total))
     assert "recusadas: 40\ncoordenada_fora_da_regiao: 32\n" in modelo.conversas[1][-1]["content"]
+
+
+def test_resumo_recebe_datas_e_horas_por_extenso():
+    # Com "data: 2026-12-21" e "hora: 15", o modelo escreveu "15 de dezembro" no CI.
+    dados = pd.DataFrame(
+        {
+            "data": [date(2026, 12, 21)],
+            "hora": [15],
+            "inicio_hora": [datetime(2026, 12, 21, 15, 0)],
+            "pct_rejeitadas": [1.67],
+        }
+    )
+    modelo = ModeloFalso({"explicacao": "x", "sql": SQL_LENTAS}, {"resposta": "ok"})
+    r = perguntar("Porcentagem recusada por hora?", modelo, ConexaoFalsa(dados))
+    conteudo = modelo.conversas[1][-1]["content"]
+    assert "data: 21/12/2026\nhora: 15h\ninicio_hora: 21/12/2026 15:00\n" in conteudo
+    assert "pct_rejeitadas: 1.67" in conteudo
+    # A tabela mostrada fica como veio do Trino.
+    assert r.dados.loc[0, "hora"] == 15
+
+
+def test_resumo_com_datas_do_pandas_em_varias_linhas():
+    dados = pd.DataFrame(
+        {"data": pd.to_datetime(["2026-12-20", "2026-12-21"]), "hora": [23, 0], "n": [1, 2]}
+    )
+    modelo = ModeloFalso({"explicacao": "x", "sql": SQL_LENTAS}, {"resposta": "ok"})
+    perguntar("Por hora?", modelo, ConexaoFalsa(dados))
+    assert "20/12/2026,23h,1\n21/12/2026,0h,2\n" in modelo.conversas[1][-1]["content"]
 
 
 def test_resumo_mostra_so_as_primeiras_linhas():
@@ -394,6 +432,7 @@ def test_conexao_das_perguntas_usa_o_usuario_so_leitura(monkeypatch):
     conexao = responder.TrinoPerguntas("trino", 8080)
     assert conexao.consultar("SELECT 1").to_dict("records") == [{"n": 1}]
     assert recebidos["user"] == "perguntas"
+    assert recebidos["catalog"] == "leitura"
     assert recebidos["session_properties"]["query_max_execution_time"] == "30s"
     with pytest.raises(ConsultaInvalida, match="Access Denied"):
         conexao.consultar("quebrada")

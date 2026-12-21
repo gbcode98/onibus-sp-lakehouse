@@ -3,7 +3,8 @@
 O texto do modelo nunca vai direto para o Trino. Ele é lido pelo sqlglot e precisa ser uma
 única consulta (SELECT, com ou sem WITH, UNION...) que só leia as tabelas do catálogo das
 perguntas. O que roda é o SQL regerado a partir dessa árvore já conferida (sem comentários),
-com um LIMIT. Do lado do Trino, o usuário ``perguntas`` só tem SELECT na gold
+com um LIMIT. Do lado do Trino, o usuário ``perguntas`` só enxerga o catálogo ``leitura``
+(as mesmas tabelas, com o conector só de leitura) e nele só a gold
 (``docker/trino/rules.json``): mesmo que algo passe por aqui, não escreve nem lê o resto.
 """
 
@@ -15,7 +16,8 @@ from sqlglot.errors import ParseError
 
 from onibus.perguntas.catalogo import ESQUEMA, TABELAS
 
-CATALOGO_TRINO = "lakehouse"
+# Catálogo do usuário "perguntas" no Trino (docker/trino/catalog/leitura.properties).
+CATALOGO_TRINO = "leitura"
 LIMITE_DE_LINHAS = 200
 
 
