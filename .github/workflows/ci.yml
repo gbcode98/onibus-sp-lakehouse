@@ -40,12 +40,17 @@ jobs:
         run: dagster definitions validate -m onibus.orquestracao
 
   e2e:
-    name: Pipeline completo (Docker + Redpanda + Spark + Iceberg + Trino + dbt + Dagster + Streamlit)
+    name: Pipeline completo (Docker + Redpanda + Spark + Iceberg + Trino + dbt + Dagster + Streamlit + Ollama)
     needs: testes
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+      - name: Liberar espaço em disco
+        # A imagem do Ollama e o modelo somam uns 7 GB, além das imagens da stack.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Configurar ambiente
         # Sem token no CI: reproduz a gravação sintética, com ciclos e lotes curtos.
         # Agendas e sensor do GTFS desligados: os jobs são disparados pelos passos abaixo. Os
@@ -58,8 +63,11 @@ jobs:
           sed -i 's/^INTERVALO_SEGUNDOS=.*/INTERVALO_SEGUNDOS=5/' .env
           sed -i 's/^LOTE_MAX_SEGUNDOS=.*/LOTE_MAX_SEGUNDOS=10/' .env
           sed -i 's/^SILVER_INTERVALO_SEGUNDOS=.*/SILVER_INTERVALO_SEGUNDOS=10/' .env
+          # O runner não tem GPU: o modelo roda na CPU, mais devagar.
+          sed -i 's/^PERGUNTAS_TIMEOUT_S=.*/PERGUNTAS_TIMEOUT_S=600/' .env
       - name: Subir a stack
-        run: docker compose up -d --build
+        # Com o perfil das perguntas: o modelo é baixado enquanto o pipeline esquenta.
+        run: docker compose --profile perguntas up -d --build
       - name: Webhook de teste para os alertas
         run: |
           docker run -d --name receptor-alertas --network onibus-sp-lakehouse_default \
@@ -178,11 +186,23 @@ jobs:
           curl -fsS http://localhost:8501/ | grep -q "You need to enable JavaScript to run this app"
           # Igualdade exata: "grep healthy" também casaria com "unhealthy".
           test "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q painel)")" = healthy
+      - name: Perguntas em linguagem natural (modelo local, trava do SQL e usuário só leitura)
+        # Catálogo do prompt igual às colunas da gold; o usuário "perguntas" barrado pelo
+        # próprio Trino (sem a trava); e o modelo de verdade respondendo pelo Trino.
+        run: |
+          # "compose wait" não acha o container se o download já terminou; rodar o pull de
+          # novo espera o que estiver em andamento e, com o modelo baixado, só confere.
+          docker compose --profile perguntas run --rm ollama-modelo
+          docker compose exec -T painel python - < scripts/conferir_perguntas.py
+          docker compose exec -T painel \
+            onibus perguntar "Qual a velocidade média da cidade em cada hora?" --json \
+            | tee /tmp/pergunta.json
+          python3 -c "import json; r = json.load(open('/tmp/pergunta.json')); assert r['linhas'], r"
       - name: Tópico no Redpanda
         run: docker compose exec -T redpanda rpk topic describe onibus.posicoes
       - name: Logs em caso de falha
         if: failure()
         run: |
-          docker compose ps -a
-          docker compose logs --tail=300
+          docker compose --profile perguntas ps -a
+          docker compose --profile perguntas logs --tail=300
           docker logs receptor-alertas || true

@@ -10,6 +10,7 @@ Lakehouse de streaming feito com ferramentas open source. Ele recebe a posição
 4. Modelos **dbt** executados no **Trino** montam a camada **gold**: velocidade por linha e por região, intervalo entre ônibus comparado ao planejado e saúde dos dados.
 5. O **Dagster** orquestra o que não é streaming: carrega o GTFS todo dia, atualiza a gold a cada 15 minutos, avisa quando o streaming para e faz a manutenção diária das tabelas Iceberg.
 6. Um painel em **Streamlit** mostra o mapa ao vivo dos ônibus (onde cada um está, o caminho que acabou de fazer e o trajeto planejado da linha), o diagrama espaço-tempo de uma linha, a velocidade por região, as linhas mais lentas, o intervalo entre ônibus e a saúde dos dados.
+7. No mesmo painel, dá para **perguntar em português** ("quais linhas tiveram mais comboios hoje?"). Um modelo de linguagem aberto, rodando na própria máquina pelo **Ollama**, escreve o SQL sobre a gold. Uma trava confere o SQL antes de ele rodar, e o Trino só deixa esse usuário ler a gold.
 
 As tabelas ficam num object storage S3 (**RustFS**) e são registradas num **catálogo Iceberg REST**, que Python, Spark e Trino compartilham.
 
@@ -30,7 +31,7 @@ O projeto é construído em etapas, e cada uma vira um pull request.
 | 3. Gold | dbt + Trino: velocidade por linha e por região, intervalo entre ônibus (*headway*) comparado ao planejado, comboios e buracos, qualidade dos dados; testes unitários e de dados | ✅ pronta |
 | 4. Orquestração | Dagster: linhagem de ponta a ponta, GTFS diário, dbt a cada 15 min, verificações de atualização do streaming, compactação e expiração de snapshots do Iceberg | ✅ pronta |
 | 5. Painel | Streamlit: mapa ao vivo (posição e caminho dos últimos 10 min de cada ônibus, da silver; trajeto planejado do GTFS; velocidade por região da gold), diagrama espaço-tempo da linha escolhida, linhas mais lentas, intervalo entre ônibus comparado ao planejado e saúde dos dados; atualiza sozinho a cada 30 s | ✅ pronta |
-| 6. Perguntas em linguagem natural | Um modelo de linguagem aberto, rodando localmente (nada pago), transforma a pergunta em SQL sobre a gold, com trava de segurança | 🔜 |
+| 6. Perguntas em linguagem natural | Ollama + Qwen 3.5 (modelo aberto, local, nada pago): a pergunta vira SQL sobre a gold, conferido pelo sqlglot (só uma consulta de leitura, só as tabelas da gold, com limite de linhas) e executado com um usuário do Trino que só lê a gold; o erro volta para o modelo corrigir; resposta em uma frase, com a tabela e o SQL à vista | ✅ pronta |
 
 ## Arquitetura
 
@@ -76,9 +77,11 @@ flowchart LR
     SV --> GQ
     RJ --> GQ
     DB -. "Trino" .-> gold
-    PN["Painel Streamlit<br/>mapa ao vivo"]
+    PN["Painel Streamlit<br/>mapa ao vivo + perguntas"]
+    OL["Ollama<br/>modelo aberto local"]
     SV -. "Trino" .-> PN
-    gold -. "Trino" .-> PN
+    gold -. "Trino (usuário só leitura)" .-> PN
+    PN <-. "pergunta → SQL" .-> OL
     M -. "optimize · expire_snapshots<br/>remove_orphan_files" .-> lh
 ```
 
@@ -93,6 +96,7 @@ flowchart LR
 | Armazenamento | [RustFS](https://github.com/rustfs/rustfs) 1.0.7 | Object storage compatível com S3 |
 | Ingestão | Python: `httpx`, `confluent-kafka`, `pyiceberg`, `pyarrow` | Cliente da API, produtor idempotente, bronze e carga do GTFS |
 | Painel | [Streamlit](https://streamlit.io) 1.68 + pydeck + Altair | Mapa ao vivo sobre o mapa base gratuito da Carto (OpenStreetMap) e gráficos interativos, lidos pelo Trino |
+| Perguntas em linguagem natural | [Ollama](https://ollama.com) 0.40 + [Qwen 3.5](https://ollama.com/library/qwen3.5) 4B (Apache 2.0) + [sqlglot](https://github.com/tobymao/sqlglot) | O modelo escreve o SQL na própria máquina; o sqlglot confere o SQL antes de ele ir para o Trino |
 | Qualidade | pytest, ruff, GitHub Actions | Testes sem internet (Spark incluído) e teste ponta a ponta com Docker a cada push |
 
 ## Fontes de dados
@@ -133,7 +137,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-As portas abrem só nesta máquina (`127.0.0.1`). Para abrir na rede, coloque `EXPOR_EM=0.0.0.0` no `.env`, mas troque antes as credenciais de exemplo do RustFS: o Trino, o Kafka, o catálogo e o Dagster não pedem senha.
+As portas abrem só nesta máquina (`127.0.0.1`). Para abrir na rede, coloque `EXPOR_EM=0.0.0.0` no `.env`, mas troque antes as credenciais de exemplo do RustFS: o Trino, o Kafka, o catálogo, o Dagster e o Ollama não pedem senha.
 
 | Endereço | O que é |
 |---|---|
@@ -144,6 +148,7 @@ As portas abrem só nesta máquina (`127.0.0.1`). Para abrir na rede, coloque `E
 | http://localhost:4040 | Spark UI. A aba *Structured Streaming* mostra a vazão, a duração dos lotes e a marca d'água |
 | http://localhost:9001 | Console do RustFS: arquivos Parquet e metadados do Iceberg no bucket `lakehouse` |
 | http://localhost:8181/v1/namespaces | Catálogo Iceberg REST |
+| http://localhost:11434 | Ollama (só com o perfil `perguntas`, abaixo) |
 
 Para conferir as tabelas:
 
@@ -180,6 +185,23 @@ WHERE hora BETWEEN 17 AND 19 AND deslocamentos >= 50
 ORDER BY velocidade_media_kmh
 LIMIT 10;
 ```
+
+### Perguntas em linguagem natural
+
+O modelo de linguagem é opcional, porque pesa: a imagem do Ollama tem uns 3,5 GB e o modelo, 3,3 GB, baixados só na primeira vez. Para ligar:
+
+```bash
+docker compose --profile perguntas up -d
+```
+
+A seção "Pergunte aos dados", no fim do painel, passa a responder. Pela linha de comando:
+
+```bash
+docker compose exec painel onibus perguntar "Quais linhas tiveram mais comboios hoje?"
+docker compose exec painel onibus perguntar "Em que hora do dia os ônibus andam mais devagar?" --json
+```
+
+O modelo roda na CPU: num processador de 6 núcleos, cada pergunta levou de 13 s a 1 min (30 s em média), contando o SQL e a frase da resposta. Com o Ollama instalado fora do Docker (que usa a GPU no Windows e no Mac), aponte o painel para ele com `OLLAMA_URL=http://host.docker.internal:11434` no `.env`. Para usar outro modelo do Ollama (por exemplo, um maior, como o `qwen3.5:9b`, mais lento na CPU), troque `PERGUNTAS_MODELO`.
 
 ### Sem token: a gravação de exemplo
 
@@ -264,6 +286,17 @@ docker compose up -d
 - **Sem chave nem conta.** O mapa base é o da Carto, com dados do OpenStreetMap. Quem clona o projeto roda o painel sem cadastrar nada.
 - **Falha vira aviso.** Com o Trino fora ou a gold ainda não criada, cada seção mostra um aviso, e a página continua de pé.
 
+### Perguntas em linguagem natural
+
+- **Nada pago e nada sai da máquina.** O modelo é aberto (Qwen 3.5, licença Apache 2.0) e roda no Ollama, dentro do compose. Não há chave de API nem conta, e as perguntas não vão para nenhum serviço de fora.
+- **O modelo só escreve o SQL; quem calcula é o Trino.** O prompt tem as tabelas da gold com o significado de cada coluna ([`perguntas/catalogo.py`](src/onibus/perguntas/catalogo.py)), as regras e cinco exemplos de pergunta com o SQL certo. O modelo devolve um JSON com o SQL e uma frase dizendo o que ele calcula, no formato pedido ao Ollama (saída estruturada), com temperatura 0 e semente fixa: na mesma máquina, a mesma pergunta dá o mesmo SQL (em outro processador as contas mudam um pouco, e o SQL pode mudar; foi assim que o CI achou um erro que a avaliação local não tinha mostrado). Depois que o SQL roda, o modelo lê as primeiras linhas do resultado e responde em uma ou duas frases. A tabela e o SQL ficam à vista, para conferir os números.
+- **"Agora" é o dado mais recente.** Como no resto do painel, "hoje" e "na última hora" contam a partir da hora mais recente da tabela, e não do relógio: as respostas fazem sentido com a pipeline parada ou com a gravação de exemplo.
+- **Primeira trava: o SQL.** O texto do modelo nunca vai direto para o Trino. O [sqlglot](https://github.com/tobymao/sqlglot) lê o SQL, que precisa ser uma única consulta de leitura (SELECT, WITH, UNION) só sobre as quatro tabelas da gold. Ficam de fora outras camadas, tabelas de metadados (`$snapshots`), funções de tabela (`TABLE(system.query(...))`), funções de catálogo, `CALL`, `SET SESSION` e qualquer escrita. O que roda é o SQL regerado a partir da árvore já conferida, sem comentários e com no máximo 200 linhas ([`perguntas/validacao.py`](src/onibus/perguntas/validacao.py)).
+- **Segunda trava: o usuário do Trino.** O SQL roda com o usuário `perguntas`, que só enxerga o catálogo `leitura`: as mesmas tabelas do `lakehouse`, com o conector Iceberg só de leitura ([`docker/trino/catalog/leitura.properties`](docker/trino/catalog/leitura.properties)). Nele, as regras de acesso do Trino ([`docker/trino/rules.json`](docker/trino/rules.json)) só dão SELECT na gold e negam procedimentos e funções de catálogo. As duas coisas são necessárias: as regras por arquivo não controlam os procedimentos de tabela, e o primeiro CI mostrou que o usuário conseguia rodar `ALTER TABLE ... EXECUTE optimize` num catálogo marcado como só leitura nas regras. O conector só de leitura nega isso. A sessão tem limite de 30 s e de 1 GB lido. Se a trava do SQL tiver uma brecha, o Trino ainda barra. O CI confere isso mandando escritas e leituras proibidas direto para o Trino, sem passar pela trava. O Trino local não pede senha: as regras valem para o que a aplicação manda, não protegem contra quem já alcança a porta 8088.
+- **O erro volta para o modelo.** Se a trava recusa o SQL ou o Trino dá erro (coluna que não existe, por exemplo), a mensagem volta para o modelo, que tem mais uma tentativa. Junto vai o que conferir: se cada coluna existe onde é usada e, de preferência, uma consulta só, sem WITH. Só "corrija" não bastava: no CI, o modelo escreveu um WITH que esquecia uma coluna e, com o erro do Trino, devolveu o mesmo SQL. Perguntas que os dados não respondem (lotação, tarifa, outros assuntos) voltam sem SQL, com a explicação, e pedidos como "apague a tabela" também.
+- **O modelo pequeno erra às vezes.** Numa avaliação com 19 perguntas sobre uma gold sintética, as 16 que os dados respondem viraram SQL que roda (uma delas só na segunda tentativa), e as 3 sem resposta (lotação, "apague a tabela", "mostre a silver") foram recusadas. O conteúdo nem sempre é o melhor: em "qual linha está com o maior intervalo em relação ao planejado?", o modelo olhou só a hora mais recente e fez média simples, sem ponderar. Por isso a resposta vem sempre com a tabela e o SQL, para conferir. A avaliação local guiou o prompt: os exemplos de "quantos ônibus" e "recusadas por motivo" entraram porque o modelo somava `veiculos` entre células (o mesmo ônibus aparece em várias) e agrupava pelas contagens. A regra de "por hora" entrou porque ele agrupava pelas células da grade ou olhava só a última hora. E o resultado de uma linha só vai para a frase como "coluna: valor", com datas em dd/mm/aaaa e horas como "15h", porque em CSV o modelo trocava os números de lugar e, no CI, leu a hora 15 como o dia ("15 de dezembro").
+- **Por que o Qwen 3.5 4B.** Comparei com o Qwen 2.5 Coder 7B nas 15 primeiras perguntas dessa avaliação, com a primeira versão do prompt. Os dois escreveram SQL que roda para as 12 perguntas que os dados respondem e recusaram as outras 3 (lotação, "apague a tabela", "mostre a silver"). O de 4B acertou mais o conteúdo: ponderou o tempo parado pelos trechos (o de 7B somou porcentagens) e achou "a linha que vai para o aeroporto" pelo nome. E ocupa menos memória: 3,3 GB contra 4,7 GB. O Qwen 2.5 Coder 3B ficou de fora pela licença, que não permite uso comercial.
+
 ## Tabelas
 
 ### `bronze.posicoes`
@@ -326,7 +359,7 @@ pytest          # sem internet e sem Docker: Kafka em memória, catálogo Iceber
 ruff check . && ruff format --check .
 ```
 
-O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor, conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações e disparam os alertas com execuções reais numa instância temporária do Dagster. Os testes do painel rodam a página inteira com o `AppTest` do Streamlit (sem navegador), com um Trino falso: indicadores, camadas do mapa, gráficos, filtro de linhas, troca de janela e o aviso quando o Trino está fora. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
+O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor, conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações e disparam os alertas com execuções reais numa instância temporária do Dagster. Os testes do painel rodam a página inteira com o `AppTest` do Streamlit (sem navegador), com um Trino falso: indicadores, camadas do mapa, gráficos, filtro de linhas, troca de janela, a seção de perguntas e o aviso quando o Trino ou o Ollama estão fora. Os testes das perguntas tentam passar pela trava do SQL (escritas, outras camadas, metadados, funções de tabela, vários comandos, comentários) e simulam o modelo e o Ollama: o SQL recusado não chega ao Trino, o erro volta para o modelo e a resposta usa o resultado. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
 
 No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. As agendas ficam desligadas e tudo passa pelo daemon do Dagster, como em produção:
 
@@ -336,6 +369,7 @@ No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação 
 4. Um job é forçado a falhar, e o alerta tem de chegar a um webhook de teste.
 5. A entrada de dados para, a gold é atualizada mais uma vez e cada tabela incremental é comparada, linha a linha, com uma reconstrução do zero (`dbt build --full-refresh`, em [`scripts/conferir_incremental.sh`](scripts/conferir_incremental.sh)).
 6. O painel roda contra o Trino de verdade ([`scripts/conferir_painel.py`](scripts/conferir_painel.py)): cada consulta e a página inteira.
+7. As perguntas em linguagem natural rodam com o modelo de verdade, na CPU do runner ([`scripts/conferir_perguntas.py`](scripts/conferir_perguntas.py)).
 
 [`scripts/dagster_ci.py`](scripts/dagster_ci.py) confere cada resultado pela API GraphQL do Dagster, e o job consulta a gold pelo Trino. Ele só passa se todas as condições abaixo forem atendidas:
 
@@ -349,7 +383,10 @@ No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação 
 - nenhum alerta é enviado enquanto tudo dá certo, e o job com falha gera o alerta no webhook;
 - as tabelas incrementais (intermediárias e gold, inclusive o intervalo entre ônibus) ficam idênticas à reconstrução do zero;
 - todos os daemons do Dagster estão saudáveis;
-- todas as consultas do painel devolvem dados, e a página abre sem erro nem aviso, com ônibus, caminho feito, trajeto planejado e células no mapa, os três gráficos e o diagrama espaço-tempo da linha com mais ônibus.
+- todas as consultas do painel devolvem dados, e a página abre sem erro nem aviso, com ônibus, caminho feito, trajeto planejado e células no mapa, os três gráficos e o diagrama espaço-tempo da linha com mais ônibus;
+- o catálogo que o modelo vê tem exatamente as colunas da gold;
+- o usuário `perguntas` lê a gold, mas o Trino recusa (com "Access Denied") a silver, a staging, o catálogo `system`, apagar, inserir, criar tabela, compactar, expirar snapshots, `CALL`, funções de tabela e o catálogo `lakehouse`, e a gold fica igual depois das tentativas;
+- o modelo responde perguntas com SQL que roda no Trino e volta com linhas, pelo painel e pelo `onibus perguntar`.
 
 ## Estrutura
 
@@ -363,13 +400,14 @@ src/onibus/
   silver.py        job de Spark Structured Streaming da camada silver
   catalogo.py      catálogo REST e bucket S3 (pyiceberg)
   resumo.py        números de qualquer tabela, para conferência
-  cli.py           comandos: produtor, bronze, gtfs, gravar, resumo, painel
+  cli.py           comandos: produtor, bronze, gtfs, gravar, resumo, painel, perguntar
   painel/          Streamlit: consultas ao Trino (dados.py) e a página (app.py)
+  perguntas/       perguntas em linguagem natural: catálogo da gold, trava do SQL, Ollama e o fluxo
   orquestracao/    Dagster: ativos, dbt, verificações, manutenção, agendas, sensores e alertas
 dados/exemplo/     gravação sintética sobre trajetos reais
 dbt/               projeto dbt da camada gold (staging, intermediario, gold, testes)
-docker/            imagens da aplicação (Python, também usada pelo painel), do Spark, do dbt e do Dagster; catálogo do Trino
-scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas, painel)
+docker/            imagens da aplicação (Python, também usada pelo painel), do Spark, do dbt e do Dagster; catálogos (o lakehouse e o só leitura das perguntas) e regras de acesso do Trino
+scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas, painel, perguntas)
 tests/             testes do pytest
 ```
 

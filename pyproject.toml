@@ -30,9 +30,11 @@ dagster = [
     "protobuf>=6,<7",
 ]
 # Painel web (imagem do painel). O Streamlit já traz o pydeck, o Altair e o pandas.
+# O sqlglot confere o SQL das perguntas em linguagem natural.
 painel = [
     "streamlit==1.68.0",
     "trino==0.341.0",
+    "sqlglot==30.41.0",
 ]
 dev = [
     "pyiceberg[sql-sqlite]==0.12.0",

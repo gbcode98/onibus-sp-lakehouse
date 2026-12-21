@@ -1,0 +1,28 @@
+{
+  "catalogs": [
+    {"user": "perguntas", "catalog": "leitura", "allow": "read-only"},
+    {"user": "perguntas", "allow": "none"},
+    {"allow": "all"}
+  ],
+  "schemas": [
+    {"user": "perguntas", "owner": false},
+    {"owner": true}
+  ],
+  "tables": [
+    {"user": "perguntas", "catalog": "leitura", "schema": "gold", "privileges": ["SELECT"]},
+    {"user": "perguntas", "privileges": []},
+    {"privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP", "GRANT_SELECT"]}
+  ],
+  "functions": [
+    {"user": "perguntas", "privileges": []},
+    {"privileges": ["EXECUTE", "GRANT_EXECUTE", "OWNERSHIP"]}
+  ],
+  "procedures": [
+    {"user": "perguntas", "privileges": []},
+    {"privileges": ["EXECUTE", "GRANT_EXECUTE"]}
+  ],
+  "system_information": [
+    {"user": "perguntas", "allow": []},
+    {"allow": ["read", "write"]}
+  ]
+}

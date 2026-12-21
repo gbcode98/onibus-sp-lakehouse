@@ -43,16 +43,29 @@ class Conexao(Protocol):
 
 
 class Trino:
-    """Conexão com o Trino, no catálogo ``lakehouse``."""
+    """Conexão com o Trino (por padrão, no catálogo ``lakehouse``)."""
 
-    def __init__(self, host: str, porta: int, usuario: str = "painel") -> None:
+    def __init__(
+        self,
+        host: str,
+        porta: int,
+        usuario: str = "painel",
+        propriedades: dict[str, str] | None = None,
+        catalogo: str = "lakehouse",
+    ) -> None:
         self.host, self.porta, self.usuario = host, porta, usuario
+        self.propriedades = dict(propriedades or {})
+        self.catalogo = catalogo
 
     def consultar(self, sql: str) -> pd.DataFrame:
         import trino
 
         conexao = trino.dbapi.connect(
-            host=self.host, port=self.porta, user=self.usuario, catalog="lakehouse"
+            host=self.host,
+            port=self.porta,
+            user=self.usuario,
+            catalog=self.catalogo,
+            session_properties=self.propriedades,
         )
         with closing(conexao):
             cursor = conexao.cursor()

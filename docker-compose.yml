@@ -229,6 +229,9 @@ services:
       - "${EXPOR_EM:-127.0.0.1}:8088:8080" # Trino (UI em /ui); a 8080 é do Redpanda Console
     volumes:
       - ./docker/trino/catalog:/etc/trino/catalog:ro
+      # Usuário "perguntas" só com leitura da gold (perguntas em linguagem natural).
+      - ./docker/trino/access-control.properties:/etc/trino/access-control.properties:ro
+      - ./docker/trino/rules.json:/etc/trino/rules.json:ro
     healthcheck:
       test: ["CMD", "/usr/lib/trino/bin/health-check"]
       interval: 10s
@@ -271,6 +274,10 @@ services:
     environment:
       TRINO_HOST: trino
       TRINO_PORT: "8080"
+      # Perguntas em linguagem natural: o Ollama do perfil "perguntas" (abaixo).
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      PERGUNTAS_MODELO: ${PERGUNTAS_MODELO:-qwen3.5:4b}
+      PERGUNTAS_TIMEOUT_S: ${PERGUNTAS_TIMEOUT_S:-180}
     ports:
       - "${EXPOR_EM:-127.0.0.1}:8501:8501"
     healthcheck:
@@ -281,6 +288,37 @@ services:
     depends_on:
       trino:
         condition: service_healthy
+
+  # ------------------------------------------------------------- perguntas
+  ollama:
+    # Modelo de linguagem aberto rodando na própria máquina (nada pago), para as perguntas
+    # em linguagem natural do painel. Opcional: docker compose --profile perguntas up -d
+    image: ollama/ollama:0.40.25
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+    ports:
+      - "${EXPOR_EM:-127.0.0.1}:11434:11434"
+    volumes:
+      - ollama-modelos:/root/.ollama
+    profiles: ["perguntas"]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  ollama-modelo:
+    # Baixa o modelo na primeira subida (alguns GB; depois fica no volume) e termina.
+    image: ollama/ollama:0.40.25
+    environment:
+      OLLAMA_HOST: ollama:11434
+    command: ["pull", "${PERGUNTAS_MODELO:-qwen3.5:4b}"]
+    profiles: ["perguntas"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
 
   # ------------------------------------------------------------ orquestração
   dagster-postgres:
@@ -311,6 +349,7 @@ services:
 
 volumes:
   dagster-postgres:
+  ollama-modelos:
   rustfs-data:
   iceberg-catalogo:
   redpanda-data:
