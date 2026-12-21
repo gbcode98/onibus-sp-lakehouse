@@ -1,7 +1,8 @@
-"""Painel do lakehouse: mapa ao vivo e indicadores da gold.
+"""Painel do lakehouse: mapa ao vivo, indicadores da gold e perguntas em linguagem natural.
 
 Rode com ``onibus painel`` (ou ``streamlit run src/onibus/painel/app.py``). Lê o Trino
-em ``TRINO_HOST``:``TRINO_PORT`` e se atualiza sozinho a cada 30 segundos.
+em ``TRINO_HOST``:``TRINO_PORT`` e se atualiza sozinho a cada 30 segundos. As perguntas
+usam o Ollama em ``OLLAMA_URL`` (perfil ``perguntas`` do compose).
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import pydeck as pdk
 import streamlit as st
 
 from onibus.painel import dados
+from onibus.perguntas import responder
+from onibus.perguntas.modelo import ModeloIndisponivel
 
 ATUALIZAR_A_CADA_S = 30
 CENTRO_SP = (-23.55, -46.63)
@@ -553,6 +556,90 @@ def grafico_qualidade(qualidade: pd.DataFrame) -> None:
         st.dataframe(qualidade, hide_index=True)
 
 
+# ------------------------------------------------------------- perguntas
+
+EXEMPLOS_DE_PERGUNTAS = [
+    "Quais as 5 linhas mais lentas na última hora?",
+    "Quais linhas tiveram mais comboios hoje?",
+    "Em que hora do dia os ônibus andam mais devagar?",
+]
+
+
+def _texto(texto: str) -> str:
+    """Texto do modelo no Markdown do Streamlit: "R$ 4" não pode virar fórmula."""
+    return texto.replace("$", "\\$")
+
+
+def responder_pergunta(pergunta: str) -> responder.Resposta | str:
+    """A resposta, ou um aviso dizendo por que não deu para responder."""
+    modelo = responder.cliente_padrao()
+    try:
+        return responder.perguntar(pergunta, modelo, responder.conexao_padrao())
+    except ValueError as erro:
+        return str(erro)
+    except ModeloIndisponivel as erro:
+        return (
+            f"O modelo de linguagem não respondeu ({erro}). Ele roda no Ollama, que sobe "
+            "com: docker compose --profile perguntas up -d"
+        )
+    except Exception as erro:  # Trino fora: vira aviso, como nas outras seções
+        return f"Não deu para consultar a gold: {erro}"
+    finally:
+        modelo.fechar()
+
+
+def perguntas() -> None:
+    st.subheader("Pergunte aos dados")
+    st.caption(
+        "Um modelo de linguagem aberto, rodando nesta máquina (Ollama), escreve o SQL sobre a "
+        "gold. O SQL passa por uma trava (só leitura, só as tabelas da gold) e roda no Trino "
+        "com um usuário que só lê a gold. Em CPU, cada pergunta leva por volta de meio minuto. "
+        "Confira a tabela e o SQL: o modelo é pequeno e às vezes erra."
+    )
+    with st.form("pergunta_form", border=False):
+        texto_col, botao_col = st.columns([6, 1], vertical_alignment="bottom")
+        digitada = texto_col.text_input(
+            "Pergunta",
+            placeholder=f"Ex.: {EXEMPLOS_DE_PERGUNTAS[0]}",
+            max_chars=responder.TAMANHO_MAXIMO_DA_PERGUNTA,
+            key="pergunta",
+        )
+        enviada = botao_col.form_submit_button("Perguntar", type="primary", width="stretch")
+        exemplo = None
+        for coluna, texto in zip(
+            st.columns(len(EXEMPLOS_DE_PERGUNTAS)), EXEMPLOS_DE_PERGUNTAS, strict=True
+        ):
+            if coluna.form_submit_button(texto, type="tertiary"):
+                exemplo = texto
+    if enviada or exemplo:
+        pergunta = exemplo or digitada
+        with st.spinner("O modelo está escrevendo o SQL..."):
+            st.session_state["resposta"] = responder_pergunta(pergunta)
+
+    resultado = st.session_state.get("resposta")
+    if resultado is None:
+        return
+    if isinstance(resultado, str):
+        st.warning(resultado)
+        return
+    st.markdown(f"**{_texto(resultado.pergunta)}**")
+    if resultado.erro:
+        st.error(
+            f"O modelo não chegou a um SQL que funcionasse em {resultado.tentativas} "
+            f"tentativas. Último erro: {resultado.erro}"
+        )
+    elif resultado.dados is None:
+        st.info(_texto(resultado.resposta or responder.SEM_RESPOSTA))
+    else:
+        if resultado.resposta:
+            st.success(_texto(resultado.resposta))
+        st.dataframe(resultado.dados, hide_index=True)
+    if resultado.sql:
+        with st.expander("Como foi calculado"):
+            st.write(_texto(resultado.explicacao))
+            st.code(resultado.sql, language="sql")
+
+
 # ------------------------------------------------------------------ página
 
 
@@ -637,3 +724,6 @@ st.caption(
     f"camada silver e os indicadores, a gold. Atualiza sozinho a cada {ATUALIZAR_A_CADA_S} s."
 )
 painel()
+st.divider()
+# Fora do fragmento: a resposta não é refeita a cada atualização automática.
+perguntas()

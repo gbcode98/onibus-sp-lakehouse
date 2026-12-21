@@ -17,6 +17,8 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from onibus.cli import comando_painel  # noqa: E402
 from onibus.painel import dados  # noqa: E402
+from onibus.perguntas import responder  # noqa: E402
+from onibus.perguntas.modelo import ModeloIndisponivel  # noqa: E402
 
 APP = Path(dados.__file__).parent / "app.py"
 AGORA = datetime(2026, 12, 20, 15, 30, 12, tzinfo=UTC)
@@ -330,7 +332,13 @@ def test_trino_devolve_dataframe_com_os_nomes_das_colunas(monkeypatch):
     df = dados.Trino("trino", 8080).consultar("SELECT 1")
 
     assert df.to_dict("records") == [{"letreiro": "8000-10", "veiculos": 3}]
-    assert argumentos == {"host": "trino", "port": 8080, "user": "painel", "catalog": "lakehouse"}
+    assert argumentos == {
+        "host": "trino",
+        "port": 8080,
+        "user": "painel",
+        "catalog": "lakehouse",
+        "session_properties": {},
+    }
 
 
 def test_conexao_padrao_le_o_ambiente(monkeypatch):
@@ -507,8 +515,11 @@ def test_pagina_mostra_indicadores_mapa_e_graficos(pagina):
         "Linhas mais lentas",
         "Intervalo entre ônibus",
         "Saúde dos dados nas últimas 24 horas",
+        "Pergunte aos dados",
     ]
     assert len(at.get("vega_lite_chart")) == 3
+    # Nenhuma pergunta feita: o modelo não é chamado e não aparece resposta.
+    assert not at.success and not at.error and not at.code
 
 
 def test_camada_de_velocidade_por_regiao(pagina):
@@ -633,3 +644,110 @@ def test_sem_trino_a_pagina_avisa_e_nao_quebra(monkeypatch):
     assert _metricas(at)["Ônibus no mapa"] == "0"
     assert _metricas(at)["Velocidade média"] == "—"
     assert len(at.info) == 3
+
+
+# ------------------------------------------------------------------ perguntas
+
+
+@pytest.fixture
+def perguntas(pagina, monkeypatch):
+    """A página com o modelo e a conexão das perguntas trocados por falsos."""
+    feitas = []
+
+    class Cliente:
+        def fechar(self):
+            pass
+
+    monkeypatch.setattr(responder, "cliente_padrao", Cliente)
+    monkeypatch.setattr(responder, "conexao_padrao", lambda: None)
+
+    def usar(resultado):
+        def falso(pergunta, modelo, conexao):
+            feitas.append(pergunta)
+            if isinstance(resultado, Exception):
+                raise resultado
+            return resultado(pergunta) if callable(resultado) else resultado
+
+        monkeypatch.setattr(responder, "perguntar", falso)
+        return feitas
+
+    return usar
+
+
+def _botao(at: AppTest, rotulo: str):
+    [botao] = [b for b in at.button if b.label == rotulo]
+    return botao
+
+
+LENTAS = pd.DataFrame({"letreiro": ["8000-10"], "velocidade_media_kmh": [9.5]})
+
+
+def test_pergunta_digitada_mostra_resposta_tabela_e_sql(pagina, perguntas):
+    feitas = perguntas(
+        lambda p: responder.Resposta(
+            p, "Média por linha.", "SELECT 1 FROM gold.x", LENTAS, "A mais lenta custa R$ 0.", 1
+        )
+    )
+    at = pagina.run()
+    at.text_input(key="pergunta").input("Qual a linha mais lenta?")
+    _botao(at, "Perguntar").click().run()
+
+    assert not at.exception
+    assert feitas == ["Qual a linha mais lenta?"]
+    # O "$" não vira fórmula no Markdown do Streamlit.
+    assert at.success[0].value == "A mais lenta custa R\\$ 0."
+    assert at.dataframe[-1].value.equals(LENTAS)
+    assert at.code[0].value == "SELECT 1 FROM gold.x"
+    assert at.code[0].language == "sql"
+
+
+def test_exemplo_vira_pergunta_e_a_resposta_fica_na_atualizacao(pagina, perguntas):
+    feitas = perguntas(lambda p: responder.Resposta(p, "x", "SELECT 1", LENTAS, "ok", 1))
+    at = pagina.run()
+    _botao(at, "Quais linhas tiveram mais comboios hoje?").click().run()
+    at.run()  # outra execução (ex.: a atualização automática): não pergunta de novo
+
+    assert feitas == ["Quais linhas tiveram mais comboios hoje?"]
+    assert at.success[0].value == "ok"
+
+
+def test_pergunta_sem_resposta_nos_dados(pagina, perguntas):
+    perguntas(responder.Resposta("Lotação?", "Não há lotação.", resposta="Não há lotação."))
+    at = pagina.run()
+    tabelas = len(at.dataframe)
+    at.text_input(key="pergunta").input("Lotação?")
+    _botao(at, "Perguntar").click().run()
+
+    assert [i.value for i in at.info][-1] == "Não há lotação."
+    assert len(at.dataframe) == tabelas and not at.code
+
+
+def test_pergunta_sem_sql_que_funcione_mostra_o_erro(pagina, perguntas):
+    perguntas(responder.Resposta("?", "x", "SELECT y", tentativas=2, erro="o Trino deu erro: z"))
+    at = pagina.run()
+    at.text_input(key="pergunta").input("?")
+    _botao(at, "Perguntar").click().run()
+
+    assert "em 2 tentativas" in at.error[0].value
+    assert "o Trino deu erro: z" in at.error[0].value
+    assert at.code[0].value == "SELECT y"
+
+
+def test_sem_ollama_explica_como_subir(pagina, perguntas):
+    perguntas(ModeloIndisponivel("o Ollama não respondeu"))
+    at = pagina.run()
+    at.text_input(key="pergunta").input("Qual a linha mais lenta?")
+    _botao(at, "Perguntar").click().run()
+
+    assert not at.exception
+    [aviso] = at.warning
+    assert "docker compose --profile perguntas up -d" in aviso.value
+
+
+def test_pergunta_vazia_avisa(pagina, perguntas):
+    perguntas(ValueError("Escreva uma pergunta."))
+    at = pagina.run()
+    _botao(at, "Perguntar").click().run()
+
+    [aviso] = at.warning
+    assert aviso.value == "Escreva uma pergunta."
