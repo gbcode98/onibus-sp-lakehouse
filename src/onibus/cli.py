@@ -1,4 +1,4 @@
-"""Linha de comando: ``onibus produtor | bronze | gtfs | gravar | resumo | painel``."""
+"""Linha de comando: ``onibus produtor | bronze | gtfs | gravar | resumo | painel | perguntar``."""
 
 from __future__ import annotations
 
@@ -213,6 +213,49 @@ def cmd_painel(args: argparse.Namespace) -> None:
     os.execv(linha[0], linha)
 
 
+def cmd_perguntar(args: argparse.Namespace) -> None:
+    """Responde uma pergunta em linguagem natural com um SQL sobre a gold (modelo local)."""
+    from onibus.perguntas.modelo import ModeloIndisponivel
+    from onibus.perguntas.responder import cliente_padrao, conexao_padrao, perguntar
+
+    modelo = cliente_padrao()
+    try:
+        resposta = perguntar(args.pergunta, modelo, conexao_padrao())
+    except (ValueError, ModeloIndisponivel) as erro:
+        raise SystemExit(f"Não deu para responder: {erro}") from erro
+    finally:
+        modelo.fechar()
+
+    if args.json:
+        dados = resposta.dados
+        print(
+            json.dumps(
+                {
+                    "pergunta": resposta.pergunta,
+                    "explicacao": resposta.explicacao,
+                    "sql": resposta.sql,
+                    "resposta": resposta.resposta,
+                    "tentativas": resposta.tentativas,
+                    "erro": resposta.erro,
+                    "linhas": None if dados is None else len(dados),
+                    "dados": None if dados is None else dados.to_dict(orient="records"),
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+        )
+    else:
+        print(resposta.resposta or resposta.explicacao)
+        if resposta.sql:
+            print(f"\n{resposta.explicacao}\n\n{resposta.sql}")
+        if resposta.dados is not None:
+            print(f"\n{resposta.dados.to_string(index=False)}")
+        if resposta.erro:
+            print(f"\nErro: {resposta.erro}")
+    if resposta.erro:
+        raise SystemExit(1)
+
+
 def configurar_log() -> None:
     logging.basicConfig(
         level=config.texto("LOG_LEVEL", "INFO").upper(),
@@ -261,6 +304,13 @@ def main(argv: list[str] | None = None) -> None:
     painel = sub.add_parser("painel", help="abre o painel web com o mapa ao vivo")
     painel.add_argument("--porta", type=int, default=config.inteiro("PAINEL_PORTA", 8501))
     painel.set_defaults(funcao=cmd_painel)
+
+    perguntar = sub.add_parser(
+        "perguntar", help="responde uma pergunta sobre a gold com um modelo de linguagem local"
+    )
+    perguntar.add_argument("pergunta", help='ex.: "Quais as 5 linhas mais lentas agora?"')
+    perguntar.add_argument("--json", action="store_true")
+    perguntar.set_defaults(funcao=cmd_perguntar)
 
     args = parser.parse_args(argv)
     args.funcao(args)
