@@ -1,0 +1,124 @@
+name: Imagens do painel
+
+# Sobe a stack com a API ao vivo da SPTrans, deixa as posições acumularem e tira os prints
+# e o GIF do README com o Playwright. Manual e demorado (mais de uma hora): precisa do
+# segredo SPTRANS_TOKEN. As imagens saem como artefato da execução, para conferir antes de
+# irem para docs/imagens.
+on:
+  workflow_dispatch:
+    inputs:
+      minutos:
+        description: Minutos recebendo posições antes dos prints
+        default: "90"
+      linha:
+        description: Linha do mapa e do diagrama espaço-tempo (vazio = a com mais ônibus agora)
+        default: ""
+  push:  # TESTE: sai antes do PR
+    branches: [imagens-painel]
+
+concurrency:
+  group: imagens
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  imagens:
+    name: Prints do painel com dados ao vivo
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      MINUTOS: ${{ inputs.minutos || '15' }}  # TESTE: volta para 90
+      LINHA: ${{ inputs.linha }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Liberar espaço em disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Configurar ambiente com o token
+        env:
+          SPTRANS_TOKEN: ${{ secrets.SPTRANS_TOKEN }}
+        run: |
+          if [ -z "$SPTRANS_TOKEN" ]; then
+            echo "::error::Cadastre o segredo SPTRANS_TOKEN em Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          # A API responde "true" quando o token vale; a resposta não traz o token.
+          autenticou=$(curl -fsS -X POST \
+            "https://api.olhovivo.sptrans.com.br/v2.1/Login/Autenticar?token=$SPTRANS_TOKEN")
+          echo "autenticação na API Olho Vivo: $autenticou"
+          test "$autenticou" = true
+          cp .env.example .env
+          # O token vai do ambiente para o .env pelo Python, sem passar pela linha de comando.
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          env = Path(".env")
+          token = "SPTRANS_TOKEN=" + os.environ["SPTRANS_TOKEN"]
+          env.write_text(re.sub(r"(?m)^SPTRANS_TOKEN=.*$", lambda _: token, env.read_text()))
+          PY
+          grep -q '^FONTE=api$' .env
+          # O runner não tem GPU: o modelo roda na CPU, mais devagar.
+          sed -i 's/^PERGUNTAS_TIMEOUT_S=.*/PERGUNTAS_TIMEOUT_S=600/' .env
+      - name: Subir a stack
+        # Com as agendas ligadas, como numa máquina comum: o sensor carrega o GTFS e a gold
+        # é atualizada a cada 15 minutos.
+        run: docker compose --profile perguntas up -d --build
+      - name: Esperar a bronze e a silver com o GTFS
+        run: |
+          python3 scripts/esperar_tabela.py bronze.posicoes "registros > 0 and snapshots >= 2"
+          python3 scripts/esperar_tabela.py silver.linhas "registros > 1000" --limite 900
+          python3 scripts/esperar_tabela.py silver.posicoes "com_gtfs > 0" --limite 900
+      - name: Acumular posições
+        run: |
+          for minuto in $(seq 1 "$MINUTOS"); do
+            sleep 60
+            if [ $((minuto % 15)) -eq 0 ]; then
+              echo "== $minuto de $MINUTOS minutos"
+              docker compose exec -T bronze onibus resumo --tabela silver.posicoes
+            fi
+          done
+      - name: Atualizar a gold pela fila do Dagster
+        run: |
+          ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
+          gold=$(ci lancar atualizar_gold)
+          ci esperar $gold
+      - name: Esperar o modelo de linguagem
+        run: docker compose --profile perguntas run --rm ollama-modelo
+      - name: Escolher a linha
+        run: |
+          if [ -z "$LINHA" ]; then
+            # A linha com mais ônibus transmitindo nos últimos 10 minutos, com trajeto no GTFS.
+            LINHA=$(docker compose exec -T trino trino --output-format TSV --execute "
+              SELECT letreiro FROM lakehouse.silver.posicoes
+              WHERE posicao_em > (SELECT max(posicao_em) FROM lakehouse.silver.posicoes)
+                                 - INTERVAL '10' MINUTE
+                AND shape_id IS NOT NULL
+              GROUP BY letreiro ORDER BY count(DISTINCT prefixo) DESC LIMIT 1")
+          fi
+          echo "linha: $LINHA"
+          test -n "$LINHA"
+          echo "LINHA=$LINHA" >> "$GITHUB_ENV"
+      - name: Instalar o Playwright
+        run: |
+          pip install playwright==1.66.1 pillow==13.0.0
+          python -m playwright install --with-deps chromium
+      - name: Tirar os prints
+        run: python scripts/capturar_painel.py --linha "$LINHA" --saida imagens
+      - uses: actions/upload-artifact@v7
+        with:
+          name: imagens-do-painel
+          path: imagens/
+          if-no-files-found: error
+      - name: Logs em caso de falha
+        if: failure()
+        run: |
+          docker compose --profile perguntas ps -a
+          docker compose --profile perguntas logs --tail=200
