@@ -3,11 +3,18 @@ models:
     description: Posições da silver, uma por veículo e horário de GPS.
     columns:
       - name: prefixo
-        data_tests: [not_null]
+        data_tests:
+          - not_null:
+              config:
+                where: "processado_em >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
       - name: posicao_em
+        # Sem filtro: é a coluna de partição, e o Iceberg lê só a partição dos nulos.
         data_tests: [not_null]
       - name: capturado_em
-        data_tests: [not_null]
+        data_tests:
+          - not_null:
+              config:
+                where: "processado_em >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
 
   - name: stg_rejeitadas
     description: Posições recusadas na silver.
@@ -17,6 +24,8 @@ models:
           - accepted_values:
               arguments:
                 values: "{{ var('motivos_rejeicao') }}"
+              config:
+                where: "processado_em >= current_timestamp - interval '{{ var(\"dias_testados\") }}' day"
 
   - name: stg_linhas
     description: Linhas do GTFS por letreiro e sentido.

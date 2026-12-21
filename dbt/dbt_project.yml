@@ -20,6 +20,9 @@ vars:
   # Quanto do fim de cada tabela incremental é recalculado a cada execução. Precisa passar
   # do atraso máximo que a silver aceita (60 min, posicao_desatualizada).
   janela_reprocessamento_min: 70
+  # Os testes de dados das tabelas que crescem olham só os últimos dias: o incremental
+  # reescreve só a janela de reprocessamento, e o que é mais antigo não muda mais.
+  dias_testados: 2
   motivos_rejeicao:
     - json_invalido
     - sem_prefixo

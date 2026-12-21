@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 import pyarrow.compute as pc
@@ -22,22 +23,40 @@ def resumo(tabela: Table) -> dict[str, Any]:
     if not colunas:
         return numeros
 
-    dados = tabela.scan(selected_fields=colunas).to_arrow()
-    vazia = dados.num_rows == 0
+    # Em lotes: a tabela pode ter bilhões de linhas. O que se acumula é pequeno (os
+    # conjuntos de veículos e de linhas têm milhares de itens).
+    veiculos: set[Any] = set()
+    linhas: set[Any] = set()
+    primeira = ultima = None
+    com_gtfs = 0
+    motivos: Counter[str] = Counter()
+    for lote in tabela.scan(selected_fields=colunas).to_arrow_batch_reader():
+        if lote.num_rows == 0:
+            continue
+        if "prefixo" in colunas:
+            veiculos.update(pc.unique(lote["prefixo"]).to_pylist())
+        if "codigo_linha" in colunas:
+            linhas.update(pc.unique(lote["codigo_linha"]).to_pylist())
+        if "capturado_em" in colunas:
+            menor, maior = pc.min_max(lote["capturado_em"]).values()
+            if menor.is_valid:
+                primeira = min(primeira or menor.as_py(), menor.as_py())
+                ultima = max(ultima or maior.as_py(), maior.as_py())
+        if "linha_no_gtfs" in colunas:
+            com_gtfs += pc.sum(lote["linha_no_gtfs"].cast("int8")).as_py() or 0
+        if "motivo" in colunas:
+            for item in pc.value_counts(lote["motivo"]).to_pylist():
+                motivos[item["values"]] += item["counts"]
+
     if "prefixo" in colunas:
-        numeros["veiculos"] = 0 if vazia else pc.count_distinct(dados["prefixo"]).as_py()
+        numeros["veiculos"] = len(veiculos - {None})
     if "codigo_linha" in colunas:
-        numeros["linhas_de_onibus"] = (
-            0 if vazia else pc.count_distinct(dados["codigo_linha"]).as_py()
-        )
+        numeros["linhas_de_onibus"] = len(linhas - {None})
     if "capturado_em" in colunas:
-        for chave, funcao in (("primeira_captura", pc.min), ("ultima_captura", pc.max)):
-            valor = None if vazia else funcao(dados["capturado_em"]).as_py()
-            numeros[chave] = valor.isoformat() if valor else None
+        numeros["primeira_captura"] = primeira.isoformat() if primeira else None
+        numeros["ultima_captura"] = ultima.isoformat() if ultima else None
     if "linha_no_gtfs" in colunas:
-        numeros["com_gtfs"] = 0 if vazia else pc.sum(dados["linha_no_gtfs"].cast("int8")).as_py()
+        numeros["com_gtfs"] = com_gtfs
     if "motivo" in colunas:
-        numeros["motivos"] = {
-            item["values"]: item["counts"] for item in pc.value_counts(dados["motivo"]).to_pylist()
-        }
+        numeros["motivos"] = dict(motivos)
     return numeros

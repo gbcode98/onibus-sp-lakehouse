@@ -199,8 +199,10 @@ def test_manutencao_compacta_e_expira_so_tabelas_existentes():
     assert metadados["arquivos"].value == esperado
     alteracoes = [c for c in COMANDOS if c.startswith("ALTER TABLE")]
     assert len(alteracoes) == 6
-    assert (
-        "ALTER TABLE bronze.posicoes EXECUTE optimize(file_size_threshold => '128MB')" in COMANDOS
+    [otimizar] = [c for c in COMANDOS if c.startswith("ALTER TABLE bronze.posicoes")][:1]
+    assert otimizar.startswith(
+        "ALTER TABLE bronze.posicoes EXECUTE optimize(file_size_threshold => '128MB')"
+        " WHERE capturado_em >= TIMESTAMP '"
     )
     assert (
         "ALTER TABLE silver.posicoes EXECUTE expire_snapshots(retention_threshold => '7d')"
@@ -208,6 +210,26 @@ def test_manutencao_compacta_e_expira_so_tabelas_existentes():
     )
     assert not any("posicoes_rejeitadas" in c or "int_deslocamentos" in c for c in alteracoes)
     assert {"intermediario.int_deslocamentos", "gold.velocidade_linha_hora"} <= set(TABELAS)
+
+
+def test_compactacao_so_nos_dias_recentes():
+    from datetime import date
+
+    from onibus.orquestracao.manutencao import PARTICAO, ConfigManutencao, comandos
+
+    hoje = date(2026, 12, 21)
+    [otimizar, *_] = comandos("gold.headway_linha_hora", ConfigManutencao(), hoje)
+    # Hoje e os dois dias anteriores, a partir da meia-noite UTC (o início da partição).
+    assert otimizar.endswith("WHERE inicio_hora >= TIMESTAMP '2026-12-19 00:00:00 UTC'")
+    [otimizar, *_] = comandos(
+        "silver.posicoes_rejeitadas", ConfigManutencao(dias_compactados=1), hoje
+    )
+    assert otimizar.endswith("WHERE processado_em >= TIMESTAMP '2026-12-21 00:00:00 UTC'")
+    # A virada do ano também.
+    [otimizar, *_] = comandos("bronze.posicoes", ConfigManutencao(), date(2027, 1, 1))
+    assert otimizar.endswith("WHERE capturado_em >= TIMESTAMP '2026-12-30 00:00:00 UTC'")
+    # Toda tabela da manutenção tem a coluna da partição.
+    assert set(PARTICAO) == set(TABELAS)
 
 
 @pytest.mark.parametrize(
