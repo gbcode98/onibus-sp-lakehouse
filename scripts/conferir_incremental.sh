@@ -2,9 +2,11 @@
 # Confere que as tabelas incrementais do dbt, montadas execução a execução, ficaram iguais
 # a uma reconstrução do zero (dbt build --full-refresh).
 #
-# 1. copia as tabelas como estão para o schema conferencia;
-# 2. reconstrói todas com --full-refresh;
-# 3. compara cópia e reconstrução linha a linha (EXCEPT ALL nos dois sentidos: uma linha
+# 1. roda mais uma execução incremental e confere que cada tabela ganhou um snapshot só: a
+#    janela é trocada num commit (MERGE), e quem lê nunca a vê apagada e não regravada;
+# 2. copia as tabelas como estão para o schema conferencia;
+# 3. reconstrói todas com --full-refresh;
+# 4. compara cópia e reconstrução linha a linha (EXCEPT ALL nos dois sentidos: uma linha
 #    duplicada de um lado também conta como diferença) e o número de linhas.
 #
 # As medianas (approx_percentile) ficam de fora da comparação: são aproximadas e podem
@@ -25,6 +27,25 @@ trino() {
   docker compose exec -T trino trino --catalog lakehouse --output-format TSV --execute "$1"
 }
 
+falhou=0
+SELECAO=(int_deslocamentos+ int_passagens+ qualidade_hora)
+
+antes=$(trino "SELECT cast(current_timestamp AS varchar)")
+docker compose run --rm dbt run --select "${SELECAO[@]}"
+for tabela in "${TABELAS[@]}"; do
+  schema=${tabela%.*}
+  nome=${tabela#*.}
+  snapshots=$(trino "SELECT count(*) FROM $schema.\"$nome\$snapshots\"
+                     WHERE committed_at > timestamp '$antes'")
+  echo "$tabela: $snapshots snapshot(s) na execução incremental"
+  if [ "$snapshots" -ne 1 ]; then
+    echo "  ERRO: a troca da janela tem de ser um commit só"
+    trino "SELECT committed_at, operation, summary['added-records'], summary['deleted-records']
+           FROM $schema.\"$nome\$snapshots\" WHERE committed_at > timestamp '$antes'"
+    falhou=1
+  fi
+done
+
 trino "CREATE SCHEMA IF NOT EXISTS conferencia"
 for tabela in "${TABELAS[@]}"; do
   nome=${tabela#*.}
@@ -34,10 +55,8 @@ done
 
 # Todas as tabelas comparadas precisam ser reconstruídas; a qualidade_hora não depende
 # das intermediárias e entra pelo nome.
-docker compose run --rm dbt build --full-refresh \
-  --select int_deslocamentos+ int_passagens+ qualidade_hora
+docker compose run --rm dbt build --full-refresh --select "${SELECAO[@]}"
 
-falhou=0
 for tabela in "${TABELAS[@]}"; do
   schema=${tabela%.*}
   nome=${tabela#*.}

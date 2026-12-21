@@ -7,12 +7,17 @@
   até 60 min de atraso). Como parte do que já está gravado, ela se ajusta sozinha quando
   uma execução falha: na seguinte, a janela começa onde a tabela parou.
 
-  Estratégia "substituir_periodo": apaga da tabela tudo a partir do início da janela (em
-  `meta.coluna_periodo`) e insere o lote recalculado. Ao contrário do MERGE, também some a
-  linha que deixou de existir na janela (por exemplo, um trecho que uma posição atrasada
-  dividiu em dois). O início é calculado de novo antes do DELETE, com a tabela ainda intacta:
-  é o mesmo valor que o modelo usou. O lote tem de ser uma tabela temporária
-  (views_enabled=false): uma view seria reavaliada depois do DELETE.
+  Estratégia "substituir_periodo": troca tudo o que a tabela tem a partir do início da
+  janela (em `meta.coluna_periodo`) pelo lote recalculado. Ao contrário de um MERGE por
+  chave, também some a linha que deixou de existir na janela (por exemplo, um trecho que uma
+  posição atrasada dividiu em dois). O início é calculado de novo antes da troca, com a
+  tabela ainda intacta: é o mesmo valor que o modelo usou.
+
+  A troca é um MERGE só, um commit só no Iceberg: quem lê a tabela (o painel) vê a versão
+  anterior ou a nova, nunca a janela vazia entre um DELETE e um INSERT. O lote entra com
+  `_chave` nula (só é inserido); as chaves da janela entram como linhas a mais, sem dados,
+  e casam com as linhas atuais da janela (que são apagadas). O casamento é por igualdade na
+  coluna de período, para o Trino fazer um hash join e não um produto cartesiano.
 -#}
 {% macro inicio_da_janela(coluna, relacao) -%}
     coalesce(
@@ -41,12 +46,25 @@
         'select cast(' ~ inicio_da_janela(coluna, alvo) ~ ' as varchar)'
     ).columns[0].values()[0] -%}
 
-    delete from {{ alvo }}
-    where {{ coluna }} >= timestamp '{{ inicio }}';
-
-    insert into {{ alvo }} ({{ colunas }})
-    (
-        select {{ colunas }}
+    {%- set nomes = arg_dict['dest_columns'] | map(attribute='name') | list %}
+    merge into {{ alvo }} as atual
+    using (
+        select {{ colunas }}, null as _chave
         from {{ lote }}
-    )
+        union all
+        select
+            {%- for nome in nomes %} null,{% endfor %}
+            {{ coluna }}
+        from {{ alvo }}
+        where {{ coluna }} >= timestamp '{{ inicio }}'
+        group by {{ coluna }}
+    ) as novo
+    on atual.{{ coluna }} >= timestamp '{{ inicio }}'
+       and atual.{{ coluna }} = novo._chave
+    when matched then delete
+    when not matched and novo._chave is null then
+        insert ({{ colunas }})
+        values (
+            {%- for nome in nomes %}novo.{{ adapter.quote(nome) }}{{ ", " if not loop.last }}{% endfor -%}
+        )
 {% endmacro %}

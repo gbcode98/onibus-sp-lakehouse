@@ -17,10 +17,15 @@ models:
         data_tests: [not_null]
 
   - name: int_pontos_controle
-    description: Ponto do traçado oficial mais próximo da metade de cada trajeto.
+    description: >
+      Ponto do traçado oficial mais próximo da metade de cada trajeto (onde o intervalo entre
+      ônibus é medido) e o início do traçado (de onde o ônibus parte). Incremental por
+      shape_id: um trajeto que sai do GTFS continua aqui.
     columns:
       - name: shape_id
         data_tests: [unique, not_null]
+      - name: latitude_inicio
+        data_tests: [not_null]
 
   - name: int_passagens
     description: >
@@ -34,7 +39,21 @@ models:
       - name: passagem_em
         data_tests: [not_null]
       - name: distancia_minima_m
-        description: Menor distância ao ponto de controle durante a passagem.
+        description: >
+          Menor distância ao ponto de controle durante a passagem, contando o trecho entre
+          duas posições seguidas.
+      - name: posicoes_no_raio
+        description: >
+          Posições de GPS dentro do raio. Zero quando o ônibus cruzou o raio entre duas
+          posições e a passagem foi interpolada.
+      - name: partida_em
+        description: >
+          Última vez que o ônibus esteve no início do traçado antes da passagem (até 3 h
+          antes). Nula quando a saída não foi vista.
+      - name: visita_inicio_em
+        description: Primeiro momento dentro do raio, nesta visita.
+      - name: visita_fim_em
+        description: Último momento dentro do raio, nesta visita (até a execução que a gravou).
 
 unit_tests:
   - name: deslocamento_entre_posicoes_seguidas
@@ -60,10 +79,33 @@ unit_tests:
         - {prefixo: "A", posicao_em: "2026-12-19 12:00:30 UTC", intervalo_s: 30.0, distancia_m: 150.0, velocidade_kmh: 18.0, velocidade_plausivel: true}
         - {prefixo: "A", posicao_em: "2026-12-19 12:01:00 UTC", intervalo_s: 30.0, distancia_m: 150.0, velocidade_kmh: 18.0, velocidade_plausivel: true}
 
+  - name: ponto_de_controle_e_inicio_do_tracado
+    description: >
+      Trajeto de 1 km com pontos a cada 250 m: o de controle é o dos 500 m; o início, o do
+      metro 0 (mesmo vindo fora de ordem). Trajeto sem extensão fica de fora.
+    model: int_pontos_controle
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('stg_trajetos')
+        rows:
+          - {shape_id: "S", latitude: -23.5045, longitude: -46.6, distancia_m: 500}
+          - {shape_id: "S", latitude: -23.5000, longitude: -46.6, distancia_m: 0}
+          - {shape_id: "S", latitude: -23.5023, longitude: -46.6, distancia_m: 250}
+          - {shape_id: "S", latitude: -23.5068, longitude: -46.6, distancia_m: 750}
+          - {shape_id: "S", latitude: -23.5090, longitude: -46.6, distancia_m: 1000}
+          - {shape_id: "V", latitude: -23.6, longitude: -46.6, distancia_m: 0}
+    expect:
+      rows:
+        - {shape_id: "S", latitude: -23.5045, distancia_do_inicio_m: 500, extensao_m: 1000, latitude_inicio: -23.5000}
+
   - name: passagem_no_momento_de_maior_aproximacao
     description: >
-      O ônibus A passa às 12:00:30 (33 m do ponto) e volta às 12:40 (outra passagem).
-      B fica a 111 m uma vez. C chega a 445 m: fora do raio de 300 m.
+      O ônibus A está a 33 m do ponto às 12:00:30 e a 133 m do outro lado às 12:01:00: o
+      trecho entre as duas cruza o ponto a 1/5 do caminho, às 12:00:36. Ele volta às 12:40
+      (outra passagem; 39 min depois não é trecho). B fica a 111 m uma vez. C chega a 445 m:
+      fora do raio de 300 m.
     model: int_passagens
     overrides:
       macros:
@@ -83,9 +125,62 @@ unit_tests:
           - {prefixo: "C", shape_id: "S", posicao_em: "2026-12-19 12:20:00 UTC", latitude: -23.5040, longitude: -46.6}
     expect:
       rows:
-        - {prefixo: "A", passagem_em: "2026-12-19 12:00:30 UTC", posicoes_no_raio: 3}
-        - {prefixo: "A", passagem_em: "2026-12-19 12:40:00 UTC", posicoes_no_raio: 1}
-        - {prefixo: "B", passagem_em: "2026-12-19 12:10:30 UTC", posicoes_no_raio: 1}
+        - {prefixo: "A", passagem_em: "2026-12-19 12:00:36 UTC", distancia_minima_m: 0.0, posicoes_no_raio: 3}
+        - {prefixo: "A", passagem_em: "2026-12-19 12:40:00 UTC", distancia_minima_m: 0.0, posicoes_no_raio: 1}
+        - {prefixo: "B", passagem_em: "2026-12-19 12:10:30 UTC", distancia_minima_m: 110.6, posicoes_no_raio: 1}
+
+  - name: passagem_entre_duas_posicoes
+    description: >
+      D está a 310 m antes do ponto às 12:00:00 e a 310 m depois às 12:00:30 (74 km/h):
+      nenhuma posição no raio, mas o trecho passa pelo ponto às 12:00:15. E faz o mesmo com 6 min
+      entre as posições (mais de 5 min não é trecho). F "anda" 2 km em 10 s: salto de GPS.
+    model: int_passagens
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_pontos_controle')
+        rows:
+          - {shape_id: "S", latitude: -23.5, longitude: -46.6}
+      - input: ref('stg_posicoes')
+        rows:
+          - {prefixo: "D", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5028, longitude: -46.6}
+          - {prefixo: "D", shape_id: "S", posicao_em: "2026-12-19 12:00:30 UTC", latitude: -23.4972, longitude: -46.6}
+          - {prefixo: "E", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5028, longitude: -46.6}
+          - {prefixo: "E", shape_id: "S", posicao_em: "2026-12-19 12:06:00 UTC", latitude: -23.4972, longitude: -46.6}
+          - {prefixo: "F", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5090, longitude: -46.6}
+          - {prefixo: "F", shape_id: "S", posicao_em: "2026-12-19 12:00:10 UTC", latitude: -23.4910, longitude: -46.6}
+    expect:
+      rows:
+        - {prefixo: "D", passagem_em: "2026-12-19 12:00:15 UTC", distancia_minima_m: 0.0, posicoes_no_raio: 0}
+
+  - name: partida_pela_saida_do_inicio_do_tracado
+    description: >
+      O início do traçado fica ~11 km ao sul do ponto. A fica no início das 10:50 às 11:20
+      e passa pelo ponto às 12:00: partiu às 11:20. Às 13:00 passa de novo (linha circular)
+      sem ter sido visto no início depois da passagem anterior: sem partida. B passa às
+      12:30 e só esteve no início às 08:00, mais de 3 h antes: sem partida.
+    model: int_passagens
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_pontos_controle')
+        rows:
+          - {shape_id: "S", latitude: -23.5, longitude: -46.6, latitude_inicio: -23.6, longitude_inicio: -46.6}
+      - input: ref('stg_posicoes')
+        rows:
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 10:50:00 UTC", latitude: -23.6000, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 11:20:00 UTC", latitude: -23.6010, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 13:00:00 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "B", shape_id: "S", posicao_em: "2026-12-19 08:00:00 UTC", latitude: -23.6000, longitude: -46.6}
+          - {prefixo: "B", shape_id: "S", posicao_em: "2026-12-19 12:30:00 UTC", latitude: -23.5000, longitude: -46.6}
+    expect:
+      rows:
+        - {prefixo: "A", passagem_em: "2026-12-19 12:00:00 UTC", partida_em: "2026-12-19 11:20:00 UTC"}
+        - {prefixo: "A", passagem_em: "2026-12-19 13:00:00 UTC", partida_em: null}
+        - {prefixo: "B", passagem_em: "2026-12-19 12:30:00 UTC", partida_em: null}
 
   - name: deslocamento_com_posicao_atrasada
     description: >
@@ -120,7 +215,9 @@ unit_tests:
     description: >
       Incremental. A janela começa às 13:00 e as posições, às 12:30. A visita de A começa
       antes da janela e termina nela: fica inteira (2 posições). A passagem de B, às 12:40,
-      já estava gravada. C repete a mesma distância duas vezes: vale a posição mais antiga.
+      já estava gravada. C manda a mesma coordenada duas vezes: vale a posição mais antiga.
+      D estava parado perto do ponto e a passagem dele já foi gravada às 12:20 (visita até
+      12:31); ele chega mais perto às 13:05, mas é a mesma visita: não vira passagem nova.
     model: int_passagens
     overrides:
       macros:
@@ -130,7 +227,16 @@ unit_tests:
         # Em SQL: no primeiro build a tabela ainda não existe para o dbt ler os tipos.
         format: sql
         rows: |
-          select timestamp '2026-12-19 15:00:00 UTC' as passagem_em
+          select
+              prefixo,
+              shape_id,
+              cast(passagem_em as timestamp(6) with time zone) as passagem_em,
+              cast(visita_fim_em as timestamp(6) with time zone) as visita_fim_em
+          from (
+              values
+                  ('Z', 'S', '2026-12-19 15:00:00 UTC', '2026-12-19 15:00:00 UTC'),
+                  ('D', 'S', '2026-12-19 12:20:00 UTC', '2026-12-19 12:31:00 UTC')
+          ) as t (prefixo, shape_id, passagem_em, visita_fim_em)
       - input: ref('int_pontos_controle')
         rows:
           - {shape_id: "S", latitude: -23.5, longitude: -46.6}
@@ -140,7 +246,10 @@ unit_tests:
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 13:01:00 UTC", latitude: -23.5000, longitude: -46.6}
           - {prefixo: "B", shape_id: "S", posicao_em: "2026-12-19 12:40:00 UTC", latitude: -23.5000, longitude: -46.6}
           - {prefixo: "C", shape_id: "S", posicao_em: "2026-12-19 13:10:00 UTC", latitude: -23.5003, longitude: -46.6}
-          - {prefixo: "C", shape_id: "S", posicao_em: "2026-12-19 13:10:30 UTC", latitude: -23.4997, longitude: -46.6}
+          - {prefixo: "C", shape_id: "S", posicao_em: "2026-12-19 13:10:30 UTC", latitude: -23.5003, longitude: -46.6}
+          - {prefixo: "D", shape_id: "S", posicao_em: "2026-12-19 12:31:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "D", shape_id: "S", posicao_em: "2026-12-19 12:50:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "D", shape_id: "S", posicao_em: "2026-12-19 13:05:00 UTC", latitude: -23.5001, longitude: -46.6}
     expect:
       rows:
         - {prefixo: "A", passagem_em: "2026-12-19 13:01:00 UTC", posicoes_no_raio: 2}
