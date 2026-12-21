@@ -100,6 +100,15 @@ def test_interpretar_tipa_os_campos(spark):
     assert linha.chave_dedup == "90101|2026-12-20T14:59:40"
 
 
+def test_numero_fora_do_int_nao_derruba_o_lote(spark):
+    # Com o ANSI do Spark 4, um cast comum de 2**40 para int lança erro e derruba o lote todo.
+    eventos = [_evento(sentido=2**40, codigo_linha=2**40), _evento(prefixo="90102")]
+    linhas = silver.interpretar(_kafka(spark, eventos)).orderBy("prefixo").collect()
+
+    assert [(linha.sentido, linha.codigo_linha) for linha in linhas] == [(None, None), (1, 90001)]
+    assert all(linha.json_valido for linha in linhas)
+
+
 def test_json_invalido_nao_vira_duplicata_de_outro(spark, tmp_path):
     valores = [b"{quebrado", b"[1, 2]", _evento(), _evento()]
     linhas = _deduplicado_em_streaming(spark, tmp_path, valores).collect()

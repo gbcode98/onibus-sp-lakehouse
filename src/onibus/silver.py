@@ -139,8 +139,9 @@ def interpretar(kafka: DataFrame) -> DataFrame:
         F.try_to_timestamp(F.col("e.posicao_em")).alias("posicao_em"),
         F.try_to_timestamp(F.col("e.capturado_em")).alias("capturado_em"),
         F.col("e.letreiro").alias("letreiro"),
-        F.col("e.sentido").cast("int").alias("sentido"),
-        F.col("e.codigo_linha").cast("int").alias("codigo_linha"),
+        # try_cast: com o ANSI do Spark 4, um número fora do int derrubaria o lote inteiro.
+        F.col("e.sentido").try_cast("int").alias("sentido"),
+        F.col("e.codigo_linha").try_cast("int").alias("codigo_linha"),
         F.col("e.destino").alias("destino"),
         F.col("e.acessivel").alias("acessivel"),
         F.col("e.latitude").alias("latitude"),

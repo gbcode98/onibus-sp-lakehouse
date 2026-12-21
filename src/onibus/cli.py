@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -16,20 +17,34 @@ from onibus import config
 log = logging.getLogger("onibus")
 
 
+GRAVACAO_DE_EXEMPLO = "dados/exemplo/gravacao-sintetica.jsonl"
+
+
 class Parada:
-    """Vira ``True`` com Ctrl+C ou SIGTERM (``docker compose stop``)."""
+    """Vira ``True`` com Ctrl+C ou SIGTERM (``docker compose stop``).
+
+    ``esperar`` dorme até o prazo ou até a parada, o que vier antes: o ``docker compose
+    stop`` não fica esperando o fim de um intervalo de 30 s (e não precisa do SIGKILL).
+    """
 
     def __init__(self) -> None:
-        self.pedida = False
+        self._evento = threading.Event()
         signal.signal(signal.SIGINT, self._pedir)
         signal.signal(signal.SIGTERM, self._pedir)
 
     def _pedir(self, *_: object) -> None:
         log.info("Parada solicitada; terminando o ciclo atual")
-        self.pedida = True
+        self._evento.set()
+
+    @property
+    def pedida(self) -> bool:
+        return self._evento.is_set()
 
     def __call__(self) -> bool:
         return self.pedida
+
+    def esperar(self, segundos: float) -> None:
+        self._evento.wait(max(segundos, 0))
 
 
 def _fonte(nome: str, gravacao: str):
@@ -79,8 +94,18 @@ def cmd_produtor(args: argparse.Namespace) -> None:
             "linger.ms": 50,
         }
     )
-    produtor = Produtor(_fonte(args.fonte, args.gravacao), kafka, topico)
-    rodar(produtor, args.intervalo, Parada())
+    fonte = args.fonte
+    if fonte == "api" and not config.texto("SPTRANS_TOKEN"):
+        # Primeira subida sem .env: em vez de reiniciar sem parar, o pipeline roda com a
+        # gravação de exemplo e o painel mostra dados.
+        log.warning(
+            "SPTRANS_TOKEN vazio: usando a gravação de exemplo. Para dados ao vivo, gere um "
+            "token em https://www.sptrans.com.br/desenvolvedores/ e coloque no .env."
+        )
+        fonte = "gravacao"
+    parada = Parada()
+    produtor = Produtor(_fonte(fonte, args.gravacao or GRAVACAO_DE_EXEMPLO), kafka, topico)
+    rodar(produtor, args.intervalo, parada, dormir=parada.esperar)
 
 
 def cmd_bronze(_: argparse.Namespace) -> None:
@@ -123,13 +148,21 @@ def cmd_gravar(args: argparse.Namespace) -> None:
     capturas = 0
     with abrir_para_gravar(args.saida) as arquivo:
         while time.monotonic() < fim and not parar():
-            capturado_em, resposta = fonte.capturar()
-            anexar_captura(arquivo, capturado_em, resposta)
-            capturas += 1
-            log.info(
-                "Captura %d gravada (%s)", capturas, capturado_em.isoformat(timespec="seconds")
-            )
-            time.sleep(args.intervalo)
+            inicio = time.monotonic()
+            try:
+                capturado_em, resposta = fonte.capturar()
+            except Exception:  # um timeout da API não perde a gravação toda
+                log.exception("Falha na captura; tento de novo no próximo intervalo")
+            else:
+                anexar_captura(arquivo, capturado_em, resposta)
+                arquivo.flush()
+                capturas += 1
+                log.info(
+                    "Captura %d gravada (%s)", capturas, capturado_em.isoformat(timespec="seconds")
+                )
+            # Desconta o tempo da captura: o espaçamento gravado fica igual ao do produtor,
+            # e a reprodução não se adianta ao relógio.
+            parar.esperar(args.intervalo - (time.monotonic() - inicio))
     log.info("%d capturas em %s", capturas, args.saida)
 
 
@@ -180,11 +213,19 @@ def cmd_painel(args: argparse.Namespace) -> None:
     os.execv(linha[0], linha)
 
 
-def main(argv: list[str] | None = None) -> None:
+def configurar_log() -> None:
     logging.basicConfig(
         level=config.texto("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # O httpx registra cada requisição com a URL inteira, e o login da SPTrans leva o token
+    # na URL. Em DEBUG, o httpcore mostraria ainda o cookie da sessão.
+    for barulhento in ("httpx", "httpcore"):
+        logging.getLogger(barulhento).setLevel(logging.WARNING)
+
+
+def main(argv: list[str] | None = None) -> None:
+    configurar_log()
     parser = argparse.ArgumentParser(prog="onibus", description=__doc__)
     sub = parser.add_subparsers(dest="comando", required=True)
 

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 
+import pyarrow as pa
 from pyiceberg.catalog import Catalog, load_catalog
+from pyiceberg.schema import Schema
+from pyiceberg.table import Table
 
 from onibus import config
 
@@ -25,6 +28,20 @@ def propriedades_do_ambiente() -> dict[str, str]:
             "s3.region": config.texto("S3_REGION", "us-east-1"),
         }
     return propriedades
+
+
+def evoluir_esquema(tabela: Table, esquema: Schema | pa.Schema) -> Table:
+    """Acrescenta à tabela que já existe as colunas novas do esquema do código.
+
+    ``create_table_if_not_exists`` devolve a tabela com o esquema antigo: sem isto, uma
+    coluna nova seria descartada em silêncio (bronze) ou quebraria a carga (GTFS).
+    """
+    nomes = esquema.names if isinstance(esquema, pa.Schema) else [c.name for c in esquema.fields]
+    if set(nomes) - {campo.name for campo in tabela.schema().fields}:
+        with tabela.update_schema() as mudanca:
+            mudanca.union_by_name(esquema)
+        log.info("Esquema de %s atualizado", ".".join(tabela.name()))
+    return tabela
 
 
 def carregar_catalogo(propriedades: dict[str, str] | None = None) -> Catalog:

@@ -47,13 +47,31 @@ def test_agendas_pedem_o_job_certo():
         "gold_a_cada_15_min": "atualizar_gold",
         "manutencao_diaria": "manutencao_iceberg",
     }
-    for agenda in defs.schedules:
-        contexto = dg.build_schedule_context(
-            scheduled_execution_time=datetime(2026, 12, 21, 4, 0, tzinfo=UTC)
+    with dg.instance_for_test() as instancia:
+        for agenda in defs.schedules:
+            with dg.build_schedule_context(
+                instance=instancia,
+                scheduled_execution_time=datetime(2026, 12, 21, 4, 0, tzinfo=UTC),
+            ) as contexto:
+                resultado = agenda.evaluate_tick(contexto)
+            assert len(resultado.run_requests) == 1
+            assert agenda.job_name == esperado[agenda.name]
+
+
+def test_gold_nao_acumula_na_fila():
+    from onibus.orquestracao import gold_a_cada_15_min
+
+    with dg.instance_for_test() as instancia:
+        instancia.add_run(
+            dg.DagsterRun(
+                job_name="atualizar_gold", run_id="anterior", status=dg.DagsterRunStatus.STARTED
+            )
         )
-        resultado = agenda.evaluate_tick(contexto)
-        assert len(resultado.run_requests) == 1
-        assert agenda.job_name == esperado[agenda.name]
+        with dg.build_schedule_context(instance=instancia) as contexto:
+            resultado = gold_a_cada_15_min.evaluate_tick(contexto)
+
+    assert resultado.run_requests in (None, [])
+    assert "ainda não terminou" in resultado.skip_message
 
 
 @pytest.mark.parametrize(
@@ -125,13 +143,27 @@ def test_ativo_gtfs_carrega_e_depois_nao_regrava(catalogo_local, monkeypatch):
 def test_sensor_pede_a_carga_inicial_so_uma_vez(catalogo_local):
     from onibus import gtfs
 
-    contexto = dg.build_sensor_context(resources={"catalogo": CatalogoIceberg()})
-    pedido = gtfs_carga_inicial(contexto)
-    assert isinstance(pedido, dg.RunRequest)
-    assert pedido.run_key == "carga-inicial"
+    with (
+        dg.instance_for_test() as instancia,
+        dg.build_sensor_context(
+            instance=instancia, resources={"catalogo": CatalogoIceberg()}
+        ) as contexto,
+    ):
+        pedido = gtfs_carga_inicial(contexto)
+        assert isinstance(pedido, dg.RunRequest)
+        # Muda a cada hora: se a primeira carga falhar, tenta de novo na hora seguinte.
+        assert pedido.run_key == f"carga-inicial-{datetime.now(UTC):%Y%m%d%H}"
 
-    gtfs.carregar(catalogo_local, _zip())
-    assert isinstance(gtfs_carga_inicial(contexto), dg.SkipReason)
+        # Com uma carga em andamento, não pede outra.
+        instancia.add_run(
+            dg.DagsterRun(
+                job_name="carregar_gtfs", run_id="rodando", status=dg.DagsterRunStatus.STARTED
+            )
+        )
+        assert isinstance(gtfs_carga_inicial(contexto), dg.SkipReason)
+
+        gtfs.carregar(catalogo_local, _zip())
+        assert "já carregado" in gtfs_carga_inicial(contexto).skip_message
 
 
 class TrinoFalso(Trino):
@@ -230,6 +262,17 @@ def test_alerta_de_job_com_falha(alertas_enviados):
     assert "o job job_que_falha falhou" in mensagem
     assert resultado.run_id in mensagem
 
+    # Falhou de novo logo depois: o aviso já foi dado, não repete a cada execução.
+    segunda = job_que_falha.execute_in_process(instance=instancia, raise_on_error=False)
+    contexto = dg.build_run_status_sensor_context(
+        sensor_name="alerta_falha",
+        dagster_event=segunda.get_run_failure_event(),
+        dagster_instance=instancia,
+        dagster_run=segunda.dagster_run,
+    ).for_run_failure()
+    assert "já vinha falhando" in alerta_falha(contexto).skip_message
+    assert len(alertas_enviados) == 1
+
 
 def test_alerta_de_verificacao_sem_passar(alertas_enviados):
     from onibus.orquestracao.alertas import criar_sensores
@@ -263,6 +306,55 @@ def test_alerta_de_verificacao_sem_passar(alertas_enviados):
     [(_, mensagem)] = alertas_enviados
     assert "1 verificação(ões) sem passar em verificar" in mensagem
     assert "bronze/posicoes: recebendo_dados (ERROR)" in mensagem
+
+    def avaliar_de_novo(trino):
+        definicoes = dg.Definitions(
+            assets=[dg.AssetSpec(BRONZE)],
+            asset_checks=[verificacao],
+            jobs=[job],
+            resources={"trino": trino},
+        )
+        nova = definicoes.resolve_job_def("verificar").execute_in_process(instance=instancia)
+        return alerta_verificacoes(
+            dg.build_run_status_sensor_context(
+                sensor_name="alerta_verificacoes",
+                dagster_event=nova.get_run_success_event(),
+                dagster_instance=instancia,
+                dagster_run=nova.dagster_run,
+            )
+        )
+
+    # A mesma falha na execução seguinte não gera outro aviso...
+    assert "aviso já enviado" in avaliar_de_novo(TrinoParado()).skip_message
+    assert len(alertas_enviados) == 1
+
+    # ...e quando os dados voltam, avisa que normalizou.
+    class TrinoEmDia(Trino):
+        def consultar(self, sql):
+            return [(datetime.now(UTC),)]
+
+    assert avaliar_de_novo(TrinoEmDia()) is None
+    assert "voltaram a passar" in alertas_enviados[-1][1]
+
+
+def test_webhook_com_erro_nao_derruba_o_sensor(monkeypatch):
+    import httpx
+
+    from onibus.orquestracao import alertas
+
+    monkeypatch.setenv("ALERTA_WEBHOOK_URL", "http://alertas.teste/errado")
+    transporte = httpx.MockTransport(lambda r: httpx.Response(404))
+    monkeypatch.setattr(
+        alertas.httpx, "post", lambda *a, **k: httpx.Client(transport=transporte).post(*a, **k)
+    )
+    registrados = []
+
+    class Log:
+        def error(self, mensagem):
+            registrados.append(mensagem)
+
+    alertas.notificar("teste", ["detalhe"], Log())
+    assert "não consegui enviar o alerta" in registrados[-1]
 
 
 def test_sem_webhook_o_alerta_so_vai_para_o_log(monkeypatch):

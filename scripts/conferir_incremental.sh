@@ -4,7 +4,8 @@
 #
 # 1. copia as tabelas como estão para o schema conferencia;
 # 2. reconstrói todas com --full-refresh;
-# 3. compara cópia e reconstrução linha a linha (EXCEPT nos dois sentidos).
+# 3. compara cópia e reconstrução linha a linha (EXCEPT ALL nos dois sentidos: uma linha
+#    duplicada de um lado também conta como diferença) e o número de linhas.
 #
 # As medianas (approx_percentile) ficam de fora da comparação: são aproximadas e podem
 # variar com a ordem em que o Trino lê os arquivos.
@@ -31,7 +32,10 @@ for tabela in "${TABELAS[@]}"; do
   trino "CREATE TABLE conferencia.$nome AS SELECT * FROM $tabela"
 done
 
-docker compose run --rm dbt build --full-refresh --select int_deslocamentos+ int_passagens+
+# Todas as tabelas comparadas precisam ser reconstruídas; a qualidade_hora não depende
+# das intermediárias e entra pelo nome.
+docker compose run --rm dbt build --full-refresh \
+  --select int_deslocamentos+ int_passagens+ qualidade_hora
 
 falhou=0
 for tabela in "${TABELAS[@]}"; do
@@ -43,12 +47,16 @@ for tabela in "${TABELAS[@]}"; do
                      AND column_name NOT IN ($APROXIMADAS)")
   incremental=$(trino "SELECT count(*) FROM conferencia.$nome")
   reconstruida=$(trino "SELECT count(*) FROM $tabela")
-  so_incremental="SELECT $colunas FROM conferencia.$nome EXCEPT SELECT $colunas FROM $tabela"
-  so_reconstruida="SELECT $colunas FROM $tabela EXCEPT SELECT $colunas FROM conferencia.$nome"
+  so_incremental="SELECT $colunas FROM conferencia.$nome EXCEPT ALL SELECT $colunas FROM $tabela"
+  so_reconstruida="SELECT $colunas FROM $tabela EXCEPT ALL SELECT $colunas FROM conferencia.$nome"
   diferentes=$(trino "SELECT count(*) FROM (($so_incremental) UNION ALL ($so_reconstruida))")
   echo "$tabela: $incremental linhas (incremental), $reconstruida (do zero), $diferentes diferentes"
   if [ "$reconstruida" -eq 0 ]; then
     echo "  ERRO: tabela vazia, a comparação não prova nada"
+    falhou=1
+  fi
+  if [ "$incremental" -ne "$reconstruida" ]; then
+    echo "  ERRO: número de linhas diferente"
     falhou=1
   fi
   if [ "$diferentes" -ne 0 ]; then

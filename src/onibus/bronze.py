@@ -2,8 +2,12 @@
 
 Garantia: pelo menos uma vez (at-least-once). O offset só é confirmado no Kafka depois
 que o lote foi commitado no Iceberg. Se o processo cair entre os dois commits, o lote é
-regravado. Por isso cada linha guarda partição e offset de origem, e a camada silver
-remove as duplicatas.
+regravado. Por isso cada linha guarda partição e offset de origem: quem lê a bronze
+deduplica por ``(kafka_particao, kafka_offset)``. A silver não depende disso, porque lê o
+tópico por conta própria.
+
+Uma mensagem que não dá para converter é contada como inválida e pulada: nunca trava o
+consumidor, que senão leria a mesma mensagem para sempre.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from pyiceberg.types import (
     TimestamptzType,
 )
 
+from onibus.catalogo import evoluir_esquema
 from onibus.sptrans import instante_utc
 
 log = logging.getLogger(__name__)
@@ -97,21 +102,28 @@ class Consumidor(Protocol):
 
 def garantir_tabela(catalogo: Catalog) -> Table:
     catalogo.create_namespace_if_not_exists(NAMESPACE)
-    return catalogo.create_table_if_not_exists(
+    tabela = catalogo.create_table_if_not_exists(
         TABELA,
         schema=ESQUEMA,
         partition_spec=PARTICIONAMENTO,
         properties={"write.parquet.compression-codec": "zstd"},
     )
+    return evoluir_esquema(tabela, ESQUEMA)
+
+
+_INT32 = 2**31
 
 
 def _converter(valor: Any, tipo: type) -> Any:
     if valor is None:
         return None
     try:
-        return tipo(valor)
-    except (TypeError, ValueError):
+        convertido = tipo(valor)
+    except (TypeError, ValueError, OverflowError):
         return None
+    if tipo is int and not -_INT32 <= convertido < _INT32:
+        return None  # as colunas inteiras são int32
+    return convertido
 
 
 def mensagens_para_linhas(
@@ -122,32 +134,35 @@ def mensagens_para_linhas(
     invalidas = 0
     for mensagem in mensagens:
         try:
-            evento = json.loads(mensagem.value() or b"")
-            if not isinstance(evento, dict):
-                raise ValueError("evento não é um objeto JSON")
-        except ValueError:
+            linhas.append(_para_linha(mensagem, ingerido_em))
+        except Exception as erro:  # qualquer mensagem estranha é pulada, nunca trava
             invalidas += 1
-            log.warning("Mensagem inválida em %d/%d", mensagem.partition(), mensagem.offset())
-            continue
-        _, timestamp_ms = mensagem.timestamp()
-        linha: dict[str, Any] = {
-            "capturado_em": instante_utc(evento.get("capturado_em")),
-            "acessivel": evento.get("acessivel")
-            if isinstance(evento.get("acessivel"), bool)
-            else None,
-            "posicao_em": instante_utc(evento.get("posicao_em")),
-            "kafka_particao": mensagem.partition(),
-            "kafka_offset": mensagem.offset(),
-            "kafka_timestamp": (
-                datetime.fromtimestamp(timestamp_ms / 1000, UTC) if timestamp_ms > 0 else None
-            ),
-            "ingerido_em": ingerido_em,
-        }
-        linha |= {campo: _converter(evento.get(campo), str) for campo in _CAMPOS_TEXTO}
-        linha |= {campo: _converter(evento.get(campo), int) for campo in _CAMPOS_INTEIROS}
-        linha |= {campo: _converter(evento.get(campo), float) for campo in _CAMPOS_REAIS}
-        linhas.append(linha)
+            log.warning(
+                "Mensagem inválida em %d/%d: %s", mensagem.partition(), mensagem.offset(), erro
+            )
     return linhas, invalidas
+
+
+def _para_linha(mensagem: Mensagem, ingerido_em: datetime) -> dict[str, Any]:
+    evento = json.loads(mensagem.value() or b"")
+    if not isinstance(evento, dict):
+        raise ValueError("evento não é um objeto JSON")
+    _, timestamp_ms = mensagem.timestamp()
+    linha: dict[str, Any] = {
+        "capturado_em": instante_utc(evento.get("capturado_em")),
+        "acessivel": evento.get("acessivel") if isinstance(evento.get("acessivel"), bool) else None,
+        "posicao_em": instante_utc(evento.get("posicao_em")),
+        "kafka_particao": mensagem.partition(),
+        "kafka_offset": mensagem.offset(),
+        "kafka_timestamp": (
+            datetime.fromtimestamp(timestamp_ms / 1000, UTC) if timestamp_ms > 0 else None
+        ),
+        "ingerido_em": ingerido_em,
+    }
+    linha |= {campo: _converter(evento.get(campo), str) for campo in _CAMPOS_TEXTO}
+    linha |= {campo: _converter(evento.get(campo), int) for campo in _CAMPOS_INTEIROS}
+    linha |= {campo: _converter(evento.get(campo), float) for campo in _CAMPOS_REAIS}
+    return linha
 
 
 def gravar_linhas(tabela: Table, linhas: list[dict[str, Any]]) -> None:

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
+import pytest
 from conftest import GRAVACAO_EXEMPLO, MensagemFalsa
+from conftest import KafkaFalso as KafkaFalsoBase
 
 from onibus.bronze import (
+    ESQUEMA,
     TABELA,
     GravadorBronze,
     garantir_tabela,
+    gravar_linhas,
     mensagens_para_linhas,
 )
 from onibus.fontes import FonteGravacao
@@ -108,6 +113,135 @@ def test_mensagens_invalidas_sao_contadas_e_ignoradas():
     assert linha["acessivel"] is None
     assert (linha["kafka_particao"], linha["kafka_offset"]) == (2, 99)
     assert linha["kafka_timestamp"] is None
+
+
+def test_mensagem_com_valores_estranhos_nao_trava_a_bronze(catalogo):
+    estranhas = [
+        b'{"capturado_em": 1734700000, "prefixo": "1"}',  # data como número
+        b'{"sentido": Infinity, "prefixo": "2"}',  # int(inf) estoura
+        b'{"codigo_linha": 3000000000, "prefixo": "3"}',  # não cabe no int32
+        b'{"latitude": [1, 2], "prefixo": "4"}',
+        b"null",
+    ]
+    linhas, invalidas = mensagens_para_linhas(
+        [MensagemFalsa(m, _offset=i) for i, m in enumerate(estranhas)], AGORA
+    )
+
+    assert invalidas == 1  # só o "null" não é um objeto
+    assert [linha["prefixo"] for linha in linhas] == ["1", "2", "3", "4"]
+    assert linhas[0]["capturado_em"] is None
+    assert linhas[1]["sentido"] is None
+    assert linhas[2]["codigo_linha"] is None
+    assert linhas[3]["latitude"] is None
+    # E o lote grava no Iceberg sem estourar o esquema.
+    tabela = garantir_tabela(catalogo)
+    gravar_linhas(tabela, linhas)
+    assert tabela.scan().to_arrow().num_rows == 4
+
+
+def test_tabela_existente_ganha_as_colunas_novas(catalogo):
+    from pyiceberg.schema import Schema
+
+    catalogo.create_namespace("bronze")
+    antiga = Schema(*ESQUEMA.fields[:3])
+    catalogo.create_table(TABELA, schema=antiga)
+
+    tabela = garantir_tabela(catalogo)
+
+    assert [c.name for c in tabela.schema().fields] == [c.name for c in ESQUEMA.fields]
+
+
+class KafkaQueFalha(KafkaFalsoBase):
+    """Entrega com erro as mensagens enquanto ``falhar``. Como no confluent-kafka, o
+    callback de entrega só roda no poll/flush, depois do produce."""
+
+    falhar = True
+
+    def __init__(self):
+        super().__init__()
+        self.pendentes = []
+
+    def produce(self, topic, value, key, timestamp, on_delivery):
+        super().produce(topic, value, key, timestamp, on_delivery)
+        self.pendentes.append((on_delivery, key))
+
+    def flush(self, timeout):
+        for callback, chave in self.pendentes:
+            callback("timeout" if self.falhar else None, MensagemComChave(chave))
+        self.pendentes.clear()
+        return 0
+
+
+@dataclass
+class MensagemComChave:
+    chave: bytes
+
+    def key(self) -> bytes:
+        return self.chave
+
+
+def test_posicao_com_entrega_falha_e_reenviada():
+    kafka = KafkaQueFalha()
+    produtor = _produtor(kafka)
+    assert produtor.ciclo() == 11
+    assert produtor.falhas_entrega == 11
+
+    kafka.falhar = False
+    # Sem a falha seriam 9 (dois ônibus não transmitem); como nada chegou, vão os 11.
+    assert produtor.ciclo() == 11
+
+
+def test_fila_cheia_nao_marca_a_posicao_como_enviada():
+    class KafkaCheio(KafkaFalsoBase):
+        cheio = True
+
+        def produce(self, topic, value, key, timestamp, on_delivery):
+            if self.cheio:
+                raise BufferError("Local: Queue full")
+            super().produce(topic, value, key, timestamp, on_delivery)
+
+    kafka = KafkaCheio()
+    produtor = _produtor(kafka)
+    with pytest.raises(BufferError):
+        produtor.ciclo()
+
+    kafka.cheio = False
+    assert produtor.ciclo() == 11
+
+
+def test_sem_token_o_produtor_usa_a_gravacao_de_exemplo(monkeypatch, caplog):
+    import confluent_kafka
+
+    import onibus.produtor
+    from onibus import cli
+
+    monkeypatch.setenv("SPTRANS_TOKEN", "")
+    monkeypatch.setattr(cli, "garantir_topico", lambda *a: None)
+    monkeypatch.setattr(confluent_kafka, "Producer", lambda _: KafkaFalsoBase())
+    rodados = []
+    monkeypatch.setattr(
+        onibus.produtor, "rodar", lambda produtor, *a, **k: rodados.append(produtor)
+    )
+    monkeypatch.chdir(GRAVACAO_EXEMPLO.parents[2])
+
+    cli.main(["produtor", "--fonte", "api", "--gravacao", ""])
+
+    [produtor] = rodados
+    assert produtor.ciclo() == 11
+    assert "SPTRANS_TOKEN vazio" in caplog.text
+
+
+def test_parada_interrompe_a_espera():
+    import time
+
+    from onibus.cli import Parada
+
+    parada = Parada()
+    parada._pedir()
+    inicio = time.monotonic()
+    parada.esperar(30)
+
+    assert parada() and time.monotonic() - inicio < 1
 
 
 def test_bronze_grava_no_iceberg_em_lotes(kafka, catalogo):

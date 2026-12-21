@@ -65,3 +65,30 @@ def test_gravar_e_ler_gz(tmp_path):
         anexar_captura(arquivo, momento, {"hr": "07:00", "l": []})
 
     assert list(ler_gravacao(caminho)) == [(momento, {"hr": "07:00", "l": []})]
+
+
+def test_gravacao_interrompida_aproveita_o_que_foi_lido(tmp_path, caplog):
+    momento = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
+    caminho = tmp_path / "cortada.jsonl.gz"
+    with abrir_para_gravar(caminho) as arquivo:
+        for i in range(50):
+            anexar_captura(arquivo, momento + timedelta(seconds=30 * i), {"hr": "07:00", "l": []})
+    inteiro = caminho.read_bytes()
+    caminho.write_bytes(inteiro[: len(inteiro) - 12])  # sem o final do gzip (SIGKILL)
+
+    lidas = list(ler_gravacao(caminho))
+    assert len(lidas) == 50  # só faltava o rodapé do gzip
+    assert lidas[0][0] == momento
+    assert "termina no meio" in caplog.text
+
+
+def test_ultima_linha_pela_metade_e_ignorada(tmp_path, caplog):
+    momento = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
+    caminho = tmp_path / "cortada.jsonl"
+    with abrir_para_gravar(caminho) as arquivo:
+        anexar_captura(arquivo, momento, {"hr": "07:00", "l": []})
+    with caminho.open("a", encoding="utf-8") as arquivo:
+        arquivo.write('{"capturado_em": "2026-12-19T10:00:30+00:00", "resp')
+
+    assert list(ler_gravacao(caminho)) == [(momento, {"hr": "07:00", "l": []})]
+    assert "linha 2" in caplog.text

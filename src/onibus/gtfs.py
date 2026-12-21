@@ -24,6 +24,8 @@ from pyarrow import csv as pacsv
 from pyiceberg.catalog import Catalog
 from pyiceberg.exceptions import NoSuchTableError
 
+from onibus.catalogo import evoluir_esquema
+
 log = logging.getLogger(__name__)
 
 URL_PADRAO = "https://files.mobilitydatabase.org/mdb-8/latest.zip"
@@ -189,7 +191,10 @@ def carregar(catalogo: Catalog, conteudo: bytes, *, forcar: bool = False) -> dic
     contagem: dict[str, int] = {}
     for nome in ("paradas", "trajetos", "frequencias", "linhas"):
         dados = tabelas[nome]
-        tabela = catalogo.create_table_if_not_exists(f"{NAMESPACE}.{nome}", schema=dados.schema)
+        tabela = evoluir_esquema(
+            catalogo.create_table_if_not_exists(f"{NAMESPACE}.{nome}", schema=dados.schema),
+            dados.schema,
+        )
         with tabela.transaction() as transacao:
             # Na primeira carga não há o que substituir.
             if tabela.current_snapshot() is None:

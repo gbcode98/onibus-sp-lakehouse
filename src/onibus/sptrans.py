@@ -45,7 +45,12 @@ class ClienteOlhoVivo:
 
     def autenticar(self) -> None:
         resposta = self._http.post("/Login/Autenticar", params={"token": self._token})
-        resposta.raise_for_status()
+        if resposta.is_error:
+            # Sem raise_for_status: a mensagem dele traz a URL, e a URL traz o token.
+            raise ErroAutenticacao(
+                f"A API Olho Vivo respondeu {resposta.status_code} ao login. "
+                "Tento de novo em instantes."
+            )
         if resposta.json() is not True:
             raise ErroAutenticacao(
                 "A API Olho Vivo recusou o token (SPTRANS_TOKEN). Confira o aplicativo em "
@@ -76,7 +81,7 @@ def instante_utc(texto: str | None) -> datetime | None:
         return None
     try:
         return datetime.fromisoformat(texto)
-    except ValueError:
+    except (TypeError, ValueError):
         log.warning("Horário inválido ignorado: %r", texto)
         return None
 

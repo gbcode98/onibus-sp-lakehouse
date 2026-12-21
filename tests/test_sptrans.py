@@ -119,6 +119,33 @@ def test_token_recusado():
         cliente.posicoes()
 
 
+def test_login_com_erro_nao_expoe_o_token():
+    transporte = httpx.MockTransport(lambda r: httpx.Response(503))
+    cliente = ClienteOlhoVivo("SEGREDO-123", transporte=transporte)
+
+    with pytest.raises(ErroAutenticacao, match="503") as erro:
+        cliente.autenticar()
+    assert "SEGREDO-123" not in str(erro.value)
+
+
+def test_log_da_cli_nao_mostra_o_token(caplog):
+    import logging
+
+    from onibus.cli import configurar_log
+
+    configurar_log()
+    transporte = httpx.MockTransport(lambda r: httpx.Response(200, json=True))
+    with caplog.at_level(logging.DEBUG):
+        ClienteOlhoVivo("SEGREDO-123", transporte=transporte).autenticar()
+
+    assert "Autenticado" in caplog.text
+    assert "SEGREDO-123" not in caplog.text
+
+
+def test_instante_utc_ignora_tipo_errado():
+    assert instante_utc(1734700000) is None
+
+
 def test_token_vazio():
     with pytest.raises(ErroAutenticacao, match="SPTRANS_TOKEN"):
         ClienteOlhoVivo("")

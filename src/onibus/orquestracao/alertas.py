@@ -5,6 +5,10 @@ enviado por POST em JSON, com o texto em ``text`` (webhook do Slack) e em ``cont
 (webhook do Discord).
 
 Os sensores de alerta ficam sempre ligados: eles só leem o histórico do Dagster.
+
+Para não repetir o mesmo aviso a cada 15 minutos, cada sensor compara a execução com a
+anterior do mesmo job: avisa quando algo passa a falhar (ou muda o que falha) e quando
+volta ao normal.
 """
 
 import os
@@ -14,6 +18,7 @@ import dagster as dg
 import httpx
 
 PREFIXO = "[onibus-sp-lakehouse]"
+TERMINADAS = [dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE]
 
 
 def enviar(url: str, mensagem: str) -> None:
@@ -25,8 +30,22 @@ def notificar(titulo: str, detalhes: list[str], log: Any) -> str:
     mensagem = "\n".join([f"{PREFIXO} {titulo}", *detalhes])
     log.error(mensagem)
     if url := os.environ.get("ALERTA_WEBHOOK_URL", "").strip():
-        enviar(url, mensagem)
+        try:
+            enviar(url, mensagem)
+        except httpx.HTTPError as erro:
+            # Webhook errado não pode travar o sensor reenviando o mesmo evento.
+            log.error(f"{PREFIXO} não consegui enviar o alerta ao webhook: {erro}")
     return mensagem
+
+
+def execucao_anterior(instancia: dg.DagsterInstance, execucao: dg.DagsterRun) -> Any:
+    """A última execução terminada do mesmo job antes desta (ou None)."""
+    for anterior in instancia.get_runs(
+        filters=dg.RunsFilter(job_name=execucao.job_name, statuses=TERMINADAS), limit=10
+    ):
+        if anterior.run_id != execucao.run_id:
+            return anterior
+    return None
 
 
 def verificacoes_com_falha(instancia: dg.DagsterInstance, run_id: str) -> list[str]:
@@ -48,13 +67,19 @@ def criar_sensores(job_gold: Any) -> list[dg.SensorDefinition]:
         default_status=dg.DefaultSensorStatus.RUNNING,
         description="Avisa quando qualquer job termina com falha.",
     )
-    def alerta_falha(context: dg.RunFailureSensorContext) -> None:
+    def alerta_falha(context: dg.RunFailureSensorContext) -> dg.SkipReason | None:
         execucao = context.dagster_run
+        anterior = execucao_anterior(context.instance, execucao)
+        if anterior is not None and anterior.status == dg.DagsterRunStatus.FAILURE:
+            return dg.SkipReason(f"{execucao.job_name} já vinha falhando; aviso já enviado")
+        # Um teste do dbt com severidade error derruba o dbt build: diz qual foi.
+        falhas = verificacoes_com_falha(context.instance, execucao.run_id)
         notificar(
             f"o job {execucao.job_name} falhou",
-            [f"execução {execucao.run_id}", context.failure_event.message or ""],
+            [f"execução {execucao.run_id}", context.failure_event.message or "", *falhas],
             context.log,
         )
+        return None
 
     @dg.run_status_sensor(
         name="alerta_verificacoes",
@@ -66,8 +91,25 @@ def criar_sensores(job_gold: Any) -> list[dg.SensorDefinition]:
     def alerta_verificacoes(context: dg.RunStatusSensorContext) -> dg.SkipReason | None:
         execucao = context.dagster_run
         falhas = verificacoes_com_falha(context.instance, execucao.run_id)
+        anterior = execucao_anterior(context.instance, execucao)
+        antes = (
+            verificacoes_com_falha(context.instance, anterior.run_id)
+            if anterior is not None and anterior.status == dg.DagsterRunStatus.SUCCESS
+            else []
+        )
+        if falhas == antes:
+            return dg.SkipReason(
+                "mesmas falhas da execução anterior; aviso já enviado"
+                if falhas
+                else "todas as verificações passaram"
+            )
         if not falhas:
-            return dg.SkipReason("todas as verificações passaram")
+            notificar(
+                f"as verificações de {execucao.job_name} voltaram a passar",
+                [f"execução {execucao.run_id}"],
+                context.log,
+            )
+            return None
         notificar(
             f"{len(falhas)} verificação(ões) sem passar em {execucao.job_name}",
             [f"execução {execucao.run_id}", *falhas],

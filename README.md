@@ -128,9 +128,12 @@ Você precisa do Docker com Compose.
 ```bash
 cp .env.example .env
 # Com token: coloque SPTRANS_TOKEN=... no .env
-# Sem token: troque para FONTE=gravacao (usa a gravação de exemplo)
+# Sem token: troque para FONTE=gravacao (usa a gravação de exemplo).
+# Se esquecer, o produtor percebe o token vazio, avisa no log e usa a gravação do mesmo jeito.
 docker compose up -d --build
 ```
+
+As portas abrem só nesta máquina (`127.0.0.1`). Para abrir na rede, coloque `EXPOR_EM=0.0.0.0` no `.env`, mas troque antes as credenciais de exemplo do RustFS: o Trino, o Kafka, o catálogo e o Dagster não pedem senha.
 
 | Endereço | O que é |
 |---|---|
@@ -192,6 +195,17 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 # depois, no .env: FONTE=gravacao e GRAVACAO=/app/dados/gravacoes/posicoes.jsonl.gz
 ```
 
+Se uma captura falhar (rede, API fora), o `gravar` avisa e segue para a próxima. Cada captura é gravada no arquivo assim que chega, então uma gravação interrompida no meio ainda pode ser reproduzida: a leitura pula a última linha incompleta e avisa.
+
+### Trocar a fonte
+
+Trocar `FONTE` e reiniciar o produtor basta: a bronze e a silver seguem lendo o mesmo tópico. Só que as posições já gravadas continuam nas tabelas, e os ônibus inventados da gravação de exemplo ficariam misturados aos reais. Para começar do zero, apague os volumes (tópico, tabelas, checkpoint do Spark e histórico do Dagster):
+
+```bash
+docker compose down -v
+docker compose up -d
+```
+
 ## Decisões de projeto
 
 ### Ingestão e bronze
@@ -224,18 +238,20 @@ SPTRANS_TOKEN=seu-token onibus gravar --minutos 15 --saida dados/gravacoes/posic
 
 - **Ativos, não tarefas.** Cada tabela é um ativo do Dagster, e o grafo vai do tópico do Redpanda até a gold. O tópico, a bronze e a silver de streaming entram como **ativos externos**: o Dagster não os executa (são serviços que rodam sem parar), mas mostra de onde vêm os dados. Cada modelo do dbt vira um ativo com a chave `[schema, tabela]`, e as fontes do dbt (`silver.posicoes`, `silver.linhas`...) se ligam sozinhas aos ativos de mesmo nome.
 - **Testes do dbt como verificações.** Cada teste de dados vira um *asset check* do Dagster, com o resultado no histórico do ativo. Duas verificações a mais, na bronze e na silver, falham se a última gravação tem mais de 10 minutos: é o alarme de que o streaming parou.
-- **Agendas no fuso de São Paulo.** GTFS às 4h, manutenção às 3h30 e gold a cada 15 minutos. Um **sensor** dispara a carga do GTFS uma única vez (`run_key`) quando `silver.linhas` ainda não existe, para a stack nova não ficar sem GTFS até a madrugada seguinte.
+- **Agendas no fuso de São Paulo.** GTFS às 4h, manutenção às 3h30 e gold a cada 15 minutos. Se a atualização anterior da gold ainda está rodando, a agenda pula a vez em vez de acumular execuções na fila. Um **sensor** dispara a carga do GTFS quando `silver.linhas` ainda não existe, para a stack nova não ficar sem GTFS até a madrugada seguinte. Se a carga falhar (o espelho do GTFS fora do ar, por exemplo), ele tenta de novo na hora seguinte, e não dispara outra enquanto uma estiver em andamento.
 - **Uma escrita por vez no Trino.** Os jobs de gold e de manutenção levam a tag `lakehouse/escrita=trino`, limitada a 1 na fila do Dagster (`QueuedRunCoordinator`). Assim a compactação nunca disputa a mesma tabela com uma escrita do dbt.
 - **Manutenção do Iceberg.** O streaming grava um arquivo pequeno por micro-lote, e cada execução incremental do dbt cria arquivos de exclusão. Todo dia, nas tabelas que recebem escrita contínua (bronze, silver, intermediárias e gold), o job roda pelo Trino `optimize` (junta arquivos pequenos e aplica as exclusões), `expire_snapshots` e `remove_orphan_files` com retenção de 3 dias, mais que o suficiente para o Spark reprocessar um lote. O número de arquivos antes e depois fica nos metadados da execução.
-- **Alertas.** Um sensor avisa quando qualquer job falha, e outro quando uma verificação não passa (um teste do dbt ou o streaming parado). O alerta vai para o log do daemon e, com `ALERTA_WEBHOOK_URL` no `.env`, para um webhook do Slack ou do Discord. Esses sensores ficam sempre ligados.
+- **Alertas.** Um sensor avisa quando qualquer job falha, e outro quando uma verificação não passa (um teste do dbt ou o streaming parado). O alerta vai para o log do daemon e, com `ALERTA_WEBHOOK_URL` no `.env`, para um webhook do Slack ou do Discord. Para não virar ruído, o aviso sai quando algo quebra e de novo quando volta a funcionar, e não a cada execução que repete a mesma falha. Um webhook fora do ar não derruba o sensor. Esses sensores ficam sempre ligados.
 - **Manifest do dbt no build da imagem.** O `dbt parse` roda no `docker build`. O Dagster lê o grafo do manifest pronto, sem compilar o projeto a cada subida.
 
 ### Painel
 
-- **Janelas a partir do dado mais recente.** "Última hora" é a hora mais recente que a tabela tem, e não a última hora do relógio. O mapa mostra a última posição de cada ônibus nos 5 minutos mais recentes da silver. Assim o painel continua útil com a pipeline parada ou reproduzindo uma gravação.
+- **Janelas a partir do dado mais recente.** As janelas contam a partir da hora mais recente que a tabela tem, e não do relógio: "1 hora" é a hora em andamento (que pode estar pela metade) mais a hora cheia anterior. O mapa mostra a última posição de cada ônibus nos 5 minutos mais recentes da silver. Assim o painel continua útil com a pipeline parada ou reproduzindo uma gravação.
+- **Um "agora" por atualização.** O painel lê uma vez o instante mais recente da silver e usa esse valor, escrito na consulta, no mapa, nos caminhos e no diagrama. Os três falam do mesmo momento, e o Trino lê só as partições do dia em vez da tabela inteira.
+- **O mapa fica onde você deixou.** O Streamlit recentraliza o mapa sempre que a vista inicial muda. Por isso ela não segue os ônibus: sem filtro, fica no centro de São Paulo; com filtro, centraliza uma vez nas linhas escolhidas e só muda quando o filtro muda.
 - **Referências.** O rastro que some aos poucos segue o exemplo de trajetórias do deck.gl ([TripsLayer](https://deck.gl/docs/api-reference/geo-layers/trips-layer)). A cor pela velocidade segue os mapas de velocidade por trecho de agências como o MTA (Nova York) e a Caltrans. O diagrama espaço-tempo (*stringline*, ou gráfico de Marey) é o gráfico clássico do planejamento de transporte para ver comboio e buraco no serviço.
-- **O que o ônibus fez sobre o que estava planejado.** Cada ônibus aparece com o caminho dos últimos 10 minutos (as posições da silver, em ordem) por cima do trajeto planejado da linha. O caminho é forte junto ao ônibus e vai sumindo para trás, e tem a cor da velocidade média dele nesses 10 minutos, calculada direto das posições (não espera a gold). desenhado com os pontos do GTFS (`shapes.txt`). Dá para ver de onde o ônibus veio, para onde vai e se está fora da rota. O trajeto tem centenas de pontos por linha, então ele aparece quando há até 20 linhas no mapa; com mais, basta escolher as linhas no filtro. O desenho dos trajetos fica uma hora em cache, porque o GTFS muda pouco.
-- **Diagrama espaço-tempo.** Ao escolher uma linha, cada posição dos ônibus dela é projetada no ponto mais próximo do trajeto planejado (até 300 m da rota), e o gráfico mostra o quilômetro do trajeto ao longo do tempo, um traço por ônibus e viagem, separado em ida e volta. A inclinação é a velocidade; traços colados são comboio; vão grande é buraco. A janela vai até 3 horas, porque a projeção compara cada posição com todos os pontos do trajeto.
+- **O que o ônibus fez sobre o que estava planejado.** Cada ônibus aparece com o caminho dos últimos 10 minutos (as posições da silver, em ordem) por cima do trajeto planejado da linha. O caminho é forte junto ao ônibus e vai sumindo para trás, e tem a cor da velocidade média dele nesses 10 minutos, calculada direto das posições (não espera a gold). Um salto de GPS (mais de 100 km/h desde a posição anterior, o mesmo limite da gold) sai do caminho, para não virar uma agulha no mapa nem uma velocidade falsa. O trajeto planejado é desenhado com os pontos do GTFS (`shapes.txt`). Dá para ver de onde o ônibus veio, para onde vai e se está fora da rota. O trajeto tem centenas de pontos por linha, então ele aparece quando há até 20 linhas no mapa; com mais, basta escolher as linhas no filtro. O desenho dos trajetos fica uma hora em cache, porque o GTFS muda pouco.
+- **Diagrama espaço-tempo.** Ao escolher uma linha, cada posição dos ônibus dela é projetada no ponto mais próximo do trajeto planejado (até 300 m da rota), e o gráfico mostra o quilômetro do trajeto ao longo do tempo, um traço por ônibus e viagem, separado em ida e volta. A inclinação é a velocidade; traços colados são comboio; vão grande é buraco. Numa linha circular, o terminal fica perto do km 0 e do último km ao mesmo tempo: um ônibus parado ali "pularia" de uma ponta à outra do gráfico, e esse avanço impossível é descartado. A janela vai até 3 horas, porque a projeção compara cada posição com todos os pontos do trajeto.
 - **Velocidade por região é opcional.** As células de ~1 km coloridas pela velocidade ficam numa camada que se liga no painel, para não cobrir as rotas.
 - **Nada digitado entra no SQL.** A janela vem de uma lista fixa (1, 3 ou 24 horas) e é conferida antes de virar número na consulta. O filtro de linhas é aplicado depois, no pandas. Os letreiros que buscam o trajeto planejado só entram na consulta se tiverem o formato de letreiro da SPTrans (`8000-10`).
 - **Médias que não enganam.** A velocidade de uma linha em várias horas é o total de km dividido pelo total de horas rodando, e não a média das médias de cada hora. Linhas com menos de 3 trechos na janela ficam fora do ranking das mais lentas.

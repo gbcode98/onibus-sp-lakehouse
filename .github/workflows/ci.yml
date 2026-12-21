@@ -16,6 +16,7 @@ permissions:
 jobs:
   testes:
     name: Lint e testes
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -175,7 +176,8 @@ jobs:
           done
           echo
           curl -fsS http://localhost:8501/ | grep -q "You need to enable JavaScript to run this app"
-          docker compose ps painel --format '{{.Name}} {{.Health}}' | grep healthy
+          # Igualdade exata: "grep healthy" também casaria com "unhealthy".
+          test "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q painel)")" = healthy
       - name: Tópico no Redpanda
         run: docker compose exec -T redpanda rpk topic describe onibus.posicoes
       - name: Logs em caso de falha

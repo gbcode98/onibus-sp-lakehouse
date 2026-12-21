@@ -20,15 +20,19 @@ from onibus.painel import dados
 falhas = []
 
 con = dados.conexao_padrao()
-agora = dados.onibus_agora(con)
-letreiros = tuple(agora["letreiro"].unique()[:5])
+momento = dados.posicao_mais_recente(con)
+print("posição mais recente:", momento)
+if momento is None:
+    sys.exit("FALHOU: silver.posicoes sem posições")
+no_mapa = dados.onibus_agora(con, momento)
+letreiros = tuple(no_mapa["letreiro"].unique()[:5])
 # A linha com mais ônibus no mapa, para o diagrama espaço-tempo.
-mais_onibus = agora[agora["letreiro"] != "?"]["letreiro"].value_counts().index[0]
+mais_onibus = no_mapa[no_mapa["letreiro"] != "?"]["letreiro"].value_counts().index[0]
 consultas = {
-    "onibus_agora": lambda: dados.onibus_agora(con),
-    "rastros": lambda: dados.rastros(con),
+    "onibus_agora": lambda: dados.onibus_agora(con, momento),
+    "rastros": lambda: dados.rastros(con, momento),
     "trajetos_planejados": lambda: dados.trajetos_planejados(con, letreiros),
-    "espaco_tempo": lambda: dados.espaco_tempo(con, mais_onibus, 3),
+    "espaco_tempo": lambda: dados.espaco_tempo(con, momento, mais_onibus, 3),
     "velocidade_por_celula": lambda: dados.velocidade_por_celula(con, 24),
     "velocidade_por_linha": lambda: dados.velocidade_por_linha(con, 24),
     "intervalos_por_linha": lambda: dados.intervalos_por_linha(con, 24),
