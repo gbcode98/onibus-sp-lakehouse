@@ -156,6 +156,8 @@ unit_tests:
     overrides:
       macros:
         is_incremental: true
+      vars:
+        minimo_andando_por_hora_m: 0  # aqui só importa a janela
     given:
       - input: this
         # Em SQL: no primeiro build a tabela ainda não existe para o dbt ler os tipos.
@@ -174,6 +176,32 @@ unit_tests:
       rows:
         - {letreiro: "L", hora: 10, inicio_hora: "2026-12-19 13:00:00 UTC", deslocamentos: 1, velocidade_media_kmh: 18.0}
         - {letreiro: "L", hora: 11, inicio_hora: "2026-12-19 14:00:00 UTC", deslocamentos: 1, velocidade_media_kmh: 36.0}
+
+  - name: velocidade_sem_onibus_fora_de_operacao
+    description: >
+      Na mesma hora e linha, o ônibus A anda 600 m a 18 km/h e o B está parado na garagem:
+      o ruído do GPS dá trechos de 0,6 km/h e um salto de 50 m (6 km/h). B anda menos de
+      500 m e fica de fora: a linha tem 1 ônibus e 18 km/h, e não a média com o parado.
+    model: velocidade_linha_hora
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_deslocamentos')
+        rows:
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 13:00:30 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 13:01:00 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 13:01:30 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 13:02:00 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 13:00:30 UTC", intervalo_s: 30, distancia_m: 5, velocidade_kmh: 0.6, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 13:01:00 UTC", intervalo_s: 30, distancia_m: 50, velocidade_kmh: 6, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 1, trip_id: "T", posicao_em: "2026-12-19 13:01:30 UTC", intervalo_s: 30, distancia_m: 5, velocidade_kmh: 0.6, velocidade_plausivel: true}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "T", nome_linha: "Linha"}
+    expect:
+      rows:
+        - {letreiro: "L", hora: 10, deslocamentos: 4, veiculos: 1, km_percorridos: 0.6, velocidade_media_kmh: 18.0, pct_parado: 0.0}
 
   - name: qualidade_so_recalcula_a_janela
     description: >

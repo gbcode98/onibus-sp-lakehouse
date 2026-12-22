@@ -17,7 +17,7 @@ import pydeck as pdk
 import streamlit as st
 
 from onibus.painel import dados
-from onibus.perguntas import responder
+from onibus.perguntas import responder, validacao
 from onibus.perguntas.modelo import ModeloIndisponivel
 
 ATUALIZAR_A_CADA_S = 30
@@ -388,7 +388,8 @@ def grafico_linhas_lentas(linhas: pd.DataFrame) -> None:
     st.subheader("Linhas mais lentas")
     st.caption(
         "Quilômetros percorridos divididos pelas horas rodando. "
-        f"Só entram linhas com {dados.DESLOCAMENTOS_MINIMOS} trechos ou mais na janela."
+        f"Só entram linhas com {dados.DESLOCAMENTOS_MINIMOS} trechos ou mais na janela, e "
+        "ônibus parado na garagem ou no terminal (menos de 500 m andando na hora) não conta."
     )
     lentas = dados.mais_lentas(linhas)
     if lentas.empty:
@@ -539,7 +540,12 @@ def grafico_qualidade(qualidade: pd.DataFrame) -> None:
         .mark_line(color=AZUL, strokeWidth=2, point=alt.OverlayMarkDef(size=64, color=AZUL))
         .encode(
             x=alt.X("hora_local:T", title=None, axis=alt.Axis(format="%H:%M")),
-            y=alt.Y("pct_rejeitadas:Q", title="% de posições rejeitadas"),
+            y=alt.Y(
+                "pct_rejeitadas:Q",
+                title="% de posições rejeitadas",
+                axis=alt.Axis(format=".1f", tickMinStep=0.1),
+                scale=alt.Scale(domainMin=0),
+            ),
             tooltip=[
                 alt.Tooltip("hora_local:T", title="Hora", format="%d/%m %H:%M"),
                 alt.Tooltip("pct_rejeitadas:Q", title="% rejeitadas", format=".2f"),
@@ -637,7 +643,7 @@ def perguntas() -> None:
     if resultado.sql:
         with st.expander("Como foi calculado"):
             st.write(_texto(resultado.explicacao))
-            st.code(resultado.sql, language="sql")
+            st.code(validacao.formatar(resultado.sql), language="sql")
 
 
 # ------------------------------------------------------------------ página

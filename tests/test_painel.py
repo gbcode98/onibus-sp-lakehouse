@@ -697,7 +697,7 @@ def test_pergunta_digitada_mostra_resposta_tabela_e_sql(pagina, perguntas):
     # O "$" não vira fórmula no Markdown do Streamlit.
     assert at.success[0].value == "A mais lenta custa R\\$ 0."
     assert at.dataframe[-1].value.equals(LENTAS)
-    assert at.code[0].value == "SELECT 1 FROM gold.x"
+    assert at.code[0].value == "SELECT\n  1\nFROM gold.x"  # formatado para ler
     assert at.code[0].language == "sql"
 
 
@@ -730,7 +730,7 @@ def test_pergunta_sem_sql_que_funcione_mostra_o_erro(pagina, perguntas):
 
     assert "em 2 tentativas" in at.error[0].value
     assert "o Trino deu erro: z" in at.error[0].value
-    assert at.code[0].value == "SELECT y"
+    assert at.code[0].value == "SELECT\n  y"
 
 
 def test_sem_ollama_explica_como_subir(pagina, perguntas):
