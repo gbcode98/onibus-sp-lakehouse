@@ -231,6 +231,46 @@ unit_tests:
       rows:
         - {letreiro: "L", hora: 10, deslocamentos: 6, km_percorridos: 0.61, velocidade_media_kmh: 9.1, pct_parado: 33.3}
 
+  - name: velocidade_sem_espera_na_troca_de_sentido
+    description: >
+      No terminal, o ônibus troca de sentido e o trecho da troca não existe. A espera de A
+      (6 min no sentido 1 e mais 6 min no sentido 2, no mesmo lugar) é uma parada só, de
+      12 min, e sai inteira. B chega, troca de sentido e espera 4 min: na volta ele ainda
+      não andou 500 m na hora e fica de fora, mesmo tendo andado 600 m na ida.
+    model: velocidade_linha_hora
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_deslocamentos')
+        rows:
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:00:00 UTC", posicao_em: "2026-12-19 13:00:30 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:00:30 UTC", posicao_em: "2026-12-19 13:01:00 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:01:00 UTC", posicao_em: "2026-12-19 13:01:30 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:01:30 UTC", posicao_em: "2026-12-19 13:02:00 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:02:00 UTC", posicao_em: "2026-12-19 13:05:00 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 180, distancia_m: 10, velocidade_kmh: 0.2, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:05:00 UTC", posicao_em: "2026-12-19 13:08:00 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 180, distancia_m: 10, velocidade_kmh: 0.2, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:08:30 UTC", posicao_em: "2026-12-19 13:11:30 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 180, distancia_m: 10, velocidade_kmh: 0.2, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:11:30 UTC", posicao_em: "2026-12-19 13:14:30 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 180, distancia_m: 10, velocidade_kmh: 0.2, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:14:30 UTC", posicao_em: "2026-12-19 13:15:00 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:15:00 UTC", posicao_em: "2026-12-19 13:15:30 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:15:30 UTC", posicao_em: "2026-12-19 13:16:00 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:16:00 UTC", posicao_em: "2026-12-19 13:16:30 UTC", latitude: -23.5, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:00:00 UTC", posicao_em: "2026-12-19 13:00:30 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:00:30 UTC", posicao_em: "2026-12-19 13:01:00 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:01:00 UTC", posicao_em: "2026-12-19 13:01:30 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:01:30 UTC", posicao_em: "2026-12-19 13:02:00 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:02:30 UTC", posicao_em: "2026-12-19 13:04:30 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 120, distancia_m: 10, velocidade_kmh: 0.3, velocidade_plausivel: true}
+          - {prefixo: "B", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:04:30 UTC", posicao_em: "2026-12-19 13:06:30 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 120, distancia_m: 10, velocidade_kmh: 0.3, velocidade_plausivel: true}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "T", nome_linha: "Linha"}
+          - {trip_id: "T2", nome_linha: "Linha"}
+    expect:
+      rows:
+        - {letreiro: "L", sentido: 1, hora: 10, deslocamentos: 8, veiculos: 2, km_percorridos: 1.2, velocidade_media_kmh: 18.0}
+        - {letreiro: "L", sentido: 2, hora: 10, deslocamentos: 4, veiculos: 1, km_percorridos: 0.6, velocidade_media_kmh: 18.0}
+
   - name: qualidade_so_recalcula_a_janela
     description: >
       Incremental. A janela começa às 13:00 UTC: a captura das 12:59 fica de fora. Hora com
