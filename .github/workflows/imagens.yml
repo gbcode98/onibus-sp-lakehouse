@@ -48,8 +48,9 @@ jobs:
             echo "::error::Cadastre o segredo SPTRANS_TOKEN em Settings > Secrets and variables > Actions."
             exit 1
           fi
-          # A API responde "true" quando o token vale; a resposta não traz o token.
-          autenticou=$(curl -fsS -X POST \
+          # A API responde "true" quando o token vale; a resposta não traz o token. O POST vai
+          # com corpo vazio: sem Content-Length, o servidor recusa com 411.
+          autenticou=$(curl -fsS -X POST --data "" \
             "https://api.olhovivo.sptrans.com.br/v2.1/Login/Autenticar?token=$SPTRANS_TOKEN")
           echo "autenticação na API Olho Vivo: $autenticou"
           test "$autenticou" = true
