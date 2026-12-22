@@ -5,7 +5,13 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from onibus.sptrans import ClienteOlhoVivo, ErroAutenticacao, achatar, instante_utc
+from onibus.sptrans import (
+    ClienteOlhoVivo,
+    ErroAutenticacao,
+    RespostaSemPosicoes,
+    achatar,
+    instante_utc,
+)
 
 RESPOSTA = {
     "hr": "11:30",
@@ -111,6 +117,32 @@ def test_cliente_reautentica_quando_a_sessao_expira():
 
     assert _cliente(tratador).posicoes() == RESPOSTA
     assert logins == 2
+
+
+def test_posicoes_nulas_viram_erro_claro_e_refazem_o_login():
+    # A API real às vezes responde 200 com corpo "null" entre capturas normais.
+    respostas_posicao = iter(
+        [
+            httpx.Response(200, content=b"null"),
+            httpx.Response(200, content=b""),
+            httpx.Response(200, json=RESPOSTA),
+        ]
+    )
+    logins = 0
+
+    def tratador(req: httpx.Request) -> httpx.Response:
+        nonlocal logins
+        if req.url.path.endswith("/Login/Autenticar"):
+            logins += 1
+            return httpx.Response(200, json=True)
+        return next(respostas_posicao)
+
+    cliente = _cliente(tratador)
+    for _ in range(2):  # "null" e corpo vazio
+        with pytest.raises(RespostaSemPosicoes, match="sem posições"):
+            cliente.posicoes()
+    assert cliente.posicoes() == RESPOSTA
+    assert logins == 3
 
 
 def test_token_recusado():

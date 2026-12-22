@@ -91,6 +91,34 @@ jobs:
           ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
           gold=$(ci lancar atualizar_gold)
           ci esperar $gold
+      - name: "TESTE: passagens quase juntas no ponto de controle (sai antes do PR)"
+        run: |
+          docker compose exec -T trino trino --output-format ALIGNED --execute "
+            WITH p AS (
+              SELECT shape_id, letreiro, prefixo, passagem_em, distancia_minima_m,
+                     posicoes_no_raio,
+                     lag(prefixo) OVER (PARTITION BY shape_id ORDER BY passagem_em) AS anterior,
+                     date_diff('second',
+                       lag(passagem_em) OVER (PARTITION BY shape_id ORDER BY passagem_em),
+                       passagem_em) AS headway_s
+              FROM lakehouse.intermediario.int_passagens)
+            SELECT count(*) AS passagens, count_if(headway_s < 10) AS menos_de_10s,
+                   count_if(headway_s < 10 AND prefixo = anterior) AS mesmo_onibus
+            FROM p"
+          docker compose exec -T trino trino --output-format ALIGNED --execute "
+            WITH p AS (
+              SELECT shape_id, letreiro, prefixo, passagem_em, distancia_minima_m,
+                     posicoes_no_raio,
+                     lag(prefixo) OVER (PARTITION BY shape_id ORDER BY passagem_em) AS anterior,
+                     date_diff('second',
+                       lag(passagem_em) OVER (PARTITION BY shape_id ORDER BY passagem_em),
+                       passagem_em) AS headway_s
+              FROM lakehouse.intermediario.int_passagens)
+            SELECT * FROM p WHERE headway_s < 10 ORDER BY headway_s, passagem_em LIMIT 15"
+          docker compose exec -T trino trino --output-format ALIGNED --execute "
+            SELECT letreiro, sentido, data, hora, intervalos, headway_medio_min,
+                   headway_planejado_min, comboios
+            FROM lakehouse.gold.headway_linha_hora WHERE headway_medio_min < 0.5"
       - name: Esperar o modelo de linguagem
         run: docker compose --profile perguntas run --rm ollama-modelo
       - name: Escolher a linha

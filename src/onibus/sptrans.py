@@ -20,6 +20,10 @@ class ErroAutenticacao(RuntimeError):
     """O token está vazio ou foi recusado pela API."""
 
 
+class RespostaSemPosicoes(RuntimeError):
+    """A API respondeu 200, mas sem o objeto de posições (às vezes vem ``null``)."""
+
+
 class ClienteOlhoVivo:
     """Autentica com o token e consulta as posições de todos os veículos.
 
@@ -69,7 +73,18 @@ class ClienteOlhoVivo:
             self.autenticar()
             resposta = self._http.get("/Posicao")
         resposta.raise_for_status()
-        return resposta.json()
+        try:
+            dados = resposta.json()
+        except ValueError:  # corpo vazio ou cortado
+            dados = None
+        if not isinstance(dados, dict):
+            # Visto ao vivo: um ``null`` isolado entre capturas normais. Por garantia, a
+            # próxima chamada faz o login de novo.
+            self._autenticado = False
+            raise RespostaSemPosicoes(
+                f"A API Olho Vivo respondeu sem posições ({resposta.text[:40]!r})."
+            )
+        return dados
 
     def fechar(self) -> None:
         self._http.close()
