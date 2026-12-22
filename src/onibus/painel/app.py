@@ -424,7 +424,8 @@ def grafico_linhas_lentas(linhas: pd.DataFrame) -> None:
 def grafico_intervalos(intervalos: pd.DataFrame) -> None:
     st.subheader("Intervalo entre ônibus")
     st.caption(
-        "Linhas cujo intervalo observado mais passa do planejado pela SPTrans. "
+        "Linhas cujo intervalo observado mais passa do planejado pela SPTrans, com "
+        f"{dados.INTERVALOS_MINIMOS} intervalos ou mais na janela. "
         "Comboio: menos de 1/4 do planejado; buraco: mais que o dobro."
     )
     irregulares = dados.mais_irregulares(intervalos)
@@ -535,16 +536,23 @@ def grafico_qualidade(qualidade: pd.DataFrame) -> None:
     if qualidade.empty:
         st.info(SEM_DADOS)
         return
+    # Sem rejeição nenhuma, o eixo ainda vai até 1%: senão ele encolhe para um único "0".
+    teto = max(1.0, float(qualidade["pct_rejeitadas"].max()))
     grafico = (
         alt.Chart(qualidade)
         .mark_line(color=AZUL, strokeWidth=2, point=alt.OverlayMarkDef(size=64, color=AZUL))
         .encode(
-            x=alt.X("hora_local:T", title=None, axis=alt.Axis(format="%H:%M")),
+            # Um ponto por hora: marcas no eixo também só de hora em hora.
+            x=alt.X(
+                "hora_local:T",
+                title=None,
+                axis=alt.Axis(format="%H:%M", tickCount={"interval": "hour", "step": 1}),
+            ),
             y=alt.Y(
                 "pct_rejeitadas:Q",
                 title="% de posições rejeitadas",
                 axis=alt.Axis(format=".1f", tickMinStep=0.1),
-                scale=alt.Scale(domainMin=0),
+                scale=alt.Scale(domain=[0, teto]),
             ),
             tooltip=[
                 alt.Tooltip("hora_local:T", title="Hora", format="%d/%m %H:%M"),

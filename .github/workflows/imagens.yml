@@ -91,6 +91,56 @@ jobs:
           ci() { docker compose exec -T dagster-webserver python - "$@" < scripts/dagster_ci.py; }
           gold=$(ci lancar atualizar_gold)
           ci esperar $gold
+      - name: "TESTE: diagnóstico da gold"
+        run: |
+          q() { echo "== $1"; docker compose exec -T trino trino --output-format ALIGNED --execute "$2" || true; }
+          q "paradas seguidas abaixo de 1 km/h (min)" "
+            WITH t AS (
+              SELECT prefixo, posicao_em, intervalo_s, velocidade_kmh,
+                CASE WHEN velocidade_kmh >= 1 THEN 1
+                     WHEN posicao_anterior_em IS DISTINCT FROM lag(posicao_em) OVER (PARTITION BY prefixo ORDER BY posicao_em) THEN 1
+                     ELSE 0 END AS quebra
+              FROM lakehouse.intermediario.int_deslocamentos),
+            g AS (SELECT *, sum(quebra) OVER (PARTITION BY prefixo ORDER BY posicao_em ROWS UNBOUNDED PRECEDING) AS grupo FROM t),
+            p AS (SELECT prefixo, grupo, sum(intervalo_s) / 60 AS minutos FROM g WHERE velocidade_kmh < 1 GROUP BY 1, 2)
+            SELECT CASE WHEN minutos < 1 THEN '0-1' WHEN minutos < 2 THEN '1-2' WHEN minutos < 5 THEN '2-5'
+                        WHEN minutos < 10 THEN '5-10' WHEN minutos < 20 THEN '10-20' ELSE '20+' END AS faixa,
+                   count(*) AS paradas, round(sum(minutos) / 60, 1) AS horas
+            FROM p GROUP BY 1 ORDER BY min(minutos)"
+          q "linhas mais lentas na última hora" "
+            SELECT letreiro, sentido, sum(deslocamentos) AS desl, max(veiculos) AS veic, round(sum(km_percorridos), 1) AS km,
+                   round(sum(km_percorridos) / sum(km_percorridos / nullif(velocidade_media_kmh, 0)), 1) AS kmh,
+                   round(sum(pct_parado * deslocamentos) / sum(deslocamentos), 1) AS pct_parado
+            FROM lakehouse.gold.velocidade_linha_hora
+            WHERE inicio_hora >= (SELECT max(inicio_hora) FROM lakehouse.gold.velocidade_linha_hora) - INTERVAL '1' HOUR
+            GROUP BY 1, 2 HAVING sum(deslocamentos) >= 3 ORDER BY kmh LIMIT 10"
+          q "linhas por número de intervalos na última hora" "
+            WITH l AS (SELECT letreiro, sentido, sum(intervalos) AS n FROM lakehouse.gold.headway_linha_hora
+              WHERE inicio_hora >= (SELECT max(inicio_hora) FROM lakehouse.gold.headway_linha_hora) - INTERVAL '1' HOUR GROUP BY 1, 2)
+            SELECT least(n, 10) AS intervalos, count(*) AS linhas FROM l GROUP BY 1 ORDER BY 1"
+          q "piores razões observado / planejado" "
+            SELECT letreiro, sentido, sum(intervalos) AS n,
+                   round(sum(headway_medio_min * intervalos) / sum(intervalos), 1) AS obs,
+                   round(sum(headway_planejado_min * intervalos) / sum(intervalos), 1) AS plan
+            FROM lakehouse.gold.headway_linha_hora
+            WHERE inicio_hora >= (SELECT max(inicio_hora) FROM lakehouse.gold.headway_linha_hora) - INTERVAL '1' HOUR
+            GROUP BY 1, 2 HAVING sum(headway_planejado_min * intervalos) > 0
+            ORDER BY sum(headway_medio_min * intervalos) / sum(headway_planejado_min * intervalos) DESC LIMIT 12"
+          PIOR=$(docker compose exec -T trino trino --output-format TSV --execute "
+            SELECT letreiro || ',' || cast(sentido AS varchar) FROM lakehouse.gold.headway_linha_hora
+            WHERE inicio_hora >= (SELECT max(inicio_hora) FROM lakehouse.gold.headway_linha_hora) - INTERVAL '1' HOUR
+              AND headway_planejado_min > 0
+            ORDER BY headway_medio_min / headway_planejado_min DESC LIMIT 1")
+          L=${PIOR%,*}; S=${PIOR#*,}
+          q "passagens de $L sentido $S" "
+            SELECT prefixo, passagem_em, partida_em FROM lakehouse.intermediario.int_passagens
+            WHERE letreiro = '$L' AND sentido = $S ORDER BY passagem_em"
+          q "ônibus de $L transmitindo (por sentido)" "
+            SELECT sentido, count(DISTINCT prefixo) AS onibus, min(posicao_em) AS de, max(posicao_em) AS ate
+            FROM lakehouse.silver.posicoes WHERE letreiro = '$L' GROUP BY 1"
+          q "plano de $L" "
+            SELECT trip_id, inicio, intervalo_s FROM lakehouse.silver.frequencias
+            WHERE trip_id LIKE '$L-%' AND inicio BETWEEN '11' AND '16' ORDER BY 1, 2"
       - name: Esperar o modelo de linguagem
         run: docker compose --profile perguntas run --rm ollama-modelo
       - name: Escolher a linha

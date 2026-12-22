@@ -65,6 +65,19 @@ def test_linhas_ligam_letreiro_e_sentido_da_api_ao_gtfs():
     assert (linhas[2]["modo"], linhas[2]["cor"], linhas[2]["shape_id"]) == ("metro", None, None)
 
 
+def test_caixa_trocada_do_gtfs_da_sptrans_e_corrigida():
+    assert gtfs.corrigir_caixa("Jd. âNgela - Metrô Pça. Da áRvore") == (
+        "Jd. Ângela - Metrô Pça. Da Árvore"
+    )
+    assert gtfs.corrigir_caixa("Term. áGua Espraiada") == "Term. Água Espraiada"
+    # O que já está certo não muda: acento no meio da palavra, sigla, nulo.
+    assert gtfs.corrigir_caixa("Jd. Guairacá - Metrô Tamanduateí") == (
+        "Jd. Guairacá - Metrô Tamanduateí"
+    )
+    assert gtfs.corrigir_caixa("Cptm Itaim Paulista - CrUSP") == "Cptm Itaim Paulista - CrUSP"
+    assert gtfs.corrigir_caixa(None) is None
+
+
 def test_tipos_e_campos_vazios():
     tabelas = gtfs.montar_tabelas(_zip())
 

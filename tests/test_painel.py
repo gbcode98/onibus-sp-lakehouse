@@ -130,14 +130,19 @@ def _linhas() -> pd.DataFrame:
 def _intervalos() -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "letreiro": ["917H-10", "8000-10", "875A-10"],
-            "sentido": [1, 1, 1],
-            "nome_linha": ["Term. Pirituba - Metrô", "Term. Lapa - Pça. Ramos", "Aeroporto"],
-            "intervalos": [4, 3, 2],
-            "observado_min": [20.0, 9.0, 5.0],
-            "planejado_min": [10.0, 10.0, 0.0],
-            "comboios": [0, 1, 0],
-            "buracos": [2, 0, 0],
+            "letreiro": ["917H-10", "8000-10", "875A-10", "701U-10"],
+            "sentido": [1, 1, 1, 1],
+            "nome_linha": [
+                "Term. Pirituba - Metrô",
+                "Term. Lapa - Pça. Ramos",
+                "Aeroporto",
+                "Metrô Santana - Cid. Universitária",
+            ],
+            "intervalos": [4, 3, 2, 2],
+            "observado_min": [20.0, 9.0, 5.0, 80.0],
+            "planejado_min": [10.0, 10.0, 0.0, 10.0],
+            "comboios": [0, 1, 0, 0],
+            "buracos": [2, 0, 0, 2],
         }
     )
 
@@ -366,7 +371,7 @@ def test_rotulo_mostra_o_sentido():
     assert dados.rotulo_linha(df).tolist() == ["A → x", "B ← y"]
 
 
-def test_mais_irregulares_ordena_pela_razao_e_ignora_sem_plano():
+def test_mais_irregulares_ordena_pela_razao_e_ignora_sem_plano_ou_com_poucos_intervalos():
     irregulares = dados.mais_irregulares(_intervalos())
 
     assert irregulares["letreiro"].tolist() == ["917H-10", "8000-10"]
@@ -520,6 +525,16 @@ def test_pagina_mostra_indicadores_mapa_e_graficos(pagina):
     assert len(at.get("vega_lite_chart")) == 3
     # Nenhuma pergunta feita: o modelo não é chamado e não aparece resposta.
     assert not at.success and not at.error and not at.code
+
+
+def test_saude_dos_dados_tem_eixo_por_hora_e_nao_encolhe_sem_rejeicao(pagina):
+    at = pagina.run()
+
+    especificacao = json.loads(at.get("vega_lite_chart")[-1].proto.spec)
+    x, y = especificacao["encoding"]["x"], especificacao["encoding"]["y"]
+    assert x["axis"]["tickCount"] == {"interval": "hour", "step": 1}
+    # Rejeição máxima de 0,99%: o eixo vai até 1%.
+    assert y["scale"]["domain"] == [0, 1.0]
 
 
 def test_camada_de_velocidade_por_regiao(pagina):

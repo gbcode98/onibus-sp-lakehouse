@@ -1,5 +1,5 @@
--- Velocidade operacional por linha, sentido e hora (horário de São Paulo), só com os
--- ônibus em operação na hora (veja metros_andando_na_hora).
+-- Velocidade operacional por linha, sentido e hora (horário de São Paulo): só o tempo em que
+-- o ônibus está rodando a linha (veja macros/em_operacao.sql).
 -- Incremental: cada execução recalcula só as horas da janela de reprocessamento e substitui
 -- essas horas na tabela (macros/incremental_por_periodo.sql).
 {{
@@ -13,22 +13,9 @@
 }}
 
 with deslocamentos as (
-    select
-        d.*,
-        date_trunc('hour', d.posicao_em) as inicio_hora,
-        d.posicao_em at time zone '{{ var("fuso") }}' as posicao_local,
-        -- Quanto o ônibus andou de verdade na hora (trechos a 5 km/h ou mais). Parado na
-        -- garagem ou no terminal com o GPS ligado, o ruído dá trechos de 0,1 a 1 km/h, que
-        -- puxariam a velocidade da linha para perto de zero: abaixo do mínimo, o ônibus
-        -- está fora de operação e não entra.
-        sum(case when d.velocidade_kmh >= 5 then d.distancia_m else 0 end) over (
-            partition by d.prefixo, date_trunc('hour', d.posicao_em)
-        ) as metros_andando_na_hora
-    from {{ ref('int_deslocamentos') }} as d
-    where d.velocidade_plausivel
-    {% if is_incremental() %}
-        and d.posicao_em >= {{ inicio_da_janela('inicio_hora', this) }}
-    {% endif %}
+    -- Sem parada longa (fim de linha, garagem) e sem ônibus fora de operação: veja
+    -- macros/em_operacao.sql.
+    {{ deslocamentos_em_operacao() }}
 )
 
 select
@@ -48,7 +35,6 @@ select
 from deslocamentos as d
 left join {{ ref('stg_linhas') }} as l
     on d.trip_id = l.trip_id
-where d.metros_andando_na_hora >= {{ var('minimo_andando_por_hora_m') }}
 group by
     d.letreiro,
     d.sentido,

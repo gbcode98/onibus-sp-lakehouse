@@ -14,6 +14,7 @@ import csv
 import hashlib
 import io
 import logging
+import re
 import zipfile
 from typing import Any
 
@@ -105,6 +106,18 @@ def _numero(coluna: pa.ChunkedArray, tipo: pa.DataType) -> pa.ChunkedArray:
     return pc.if_else(vazio, pa.scalar(None, pa.string()), coluna).cast(tipo)
 
 
+# No GTFS da SPTrans, palavra que começa com letra acentuada vem com as duas primeiras letras
+# trocadas de caixa ("Jd. âNgela", "Pça. Da áRvore", "Term. áGua Espraiada").
+_CAIXA_TROCADA = re.compile(r"(?<!\w)([à-þ])([A-Z])")
+
+
+def corrigir_caixa(texto: str | None) -> str | None:
+    """Desfaz a caixa trocada do GTFS: "Jd. âNgela" vira "Jd. Ângela"."""
+    if texto is None:
+        return None
+    return _CAIXA_TROCADA.sub(lambda m: m[1].upper() + m[2].lower(), texto)
+
+
 def montar_linhas(rotas: pa.Table, viagens: pa.Table) -> pa.Table:
     por_rota = {r["route_id"]: r for r in rotas.to_pylist()}
     registros: list[dict[str, Any]] = []
@@ -116,8 +129,8 @@ def montar_linhas(rotas: pa.Table, viagens: pa.Table) -> pa.Table:
                 "letreiro": viagem["route_id"],
                 "sentido": int(viagem["direction_id"]) + 1,
                 "trip_id": viagem["trip_id"],
-                "nome": rota.get("route_long_name"),
-                "destino": viagem.get("trip_headsign"),
+                "nome": corrigir_caixa(rota.get("route_long_name")),
+                "destino": corrigir_caixa(viagem.get("trip_headsign")),
                 "modo": MODOS.get(rota.get("route_type") or "", "outro"),
                 "cor": f"#{cor}" if cor else None,
                 "shape_id": viagem.get("shape_id"),

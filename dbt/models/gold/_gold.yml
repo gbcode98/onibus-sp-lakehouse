@@ -203,6 +203,34 @@ unit_tests:
       rows:
         - {letreiro: "L", hora: 10, deslocamentos: 4, veiculos: 1, km_percorridos: 0.6, velocidade_media_kmh: 18.0, pct_parado: 0.0}
 
+  - name: velocidade_sem_espera_no_fim_da_linha
+    description: >
+      O ônibus anda 600 m, para 2 min no semáforo e depois 15 min no fim da linha. A espera
+      no semáforo é trânsito e conta; a do fim da linha (mais de 10 min seguidos abaixo de
+      1 km/h) não. Sem essa regra, a linha sairia a 2,1 km/h, e não a 9,1.
+    model: velocidade_linha_hora
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_deslocamentos')
+        rows:
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:00:00 UTC", posicao_em: "2026-12-19 13:00:30 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:00:30 UTC", posicao_em: "2026-12-19 13:01:00 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:01:00 UTC", posicao_em: "2026-12-19 13:02:00 UTC", intervalo_s: 60, distancia_m: 4, velocidade_kmh: 0.24, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:02:00 UTC", posicao_em: "2026-12-19 13:03:00 UTC", intervalo_s: 60, distancia_m: 4, velocidade_kmh: 0.24, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:03:00 UTC", posicao_em: "2026-12-19 13:03:30 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:03:30 UTC", posicao_em: "2026-12-19 13:04:00 UTC", intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:04:00 UTC", posicao_em: "2026-12-19 13:09:00 UTC", intervalo_s: 300, distancia_m: 15, velocidade_kmh: 0.18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:09:00 UTC", posicao_em: "2026-12-19 13:14:00 UTC", intervalo_s: 300, distancia_m: 15, velocidade_kmh: 0.18, velocidade_plausivel: true}
+          - {prefixo: "A", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:14:00 UTC", posicao_em: "2026-12-19 13:19:00 UTC", intervalo_s: 300, distancia_m: 15, velocidade_kmh: 0.18, velocidade_plausivel: true}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "T", nome_linha: "Linha"}
+    expect:
+      rows:
+        - {letreiro: "L", hora: 10, deslocamentos: 6, km_percorridos: 0.61, velocidade_media_kmh: 9.1, pct_parado: 33.3}
+
   - name: qualidade_so_recalcula_a_janela
     description: >
       Incremental. A janela começa às 13:00 UTC: a captura das 12:59 fica de fora. Hora com
