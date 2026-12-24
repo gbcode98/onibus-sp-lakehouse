@@ -5,7 +5,9 @@ Uso no CI: docker compose exec -T painel python - < scripts/conferir_painel.py
 1. Cada consulta do painel roda no Trino e devolve linhas.
 2. A página inteira roda (AppTest do Streamlit) sem erro nem aviso, com ônibus no mapa,
    o caminho de cada um, o trajeto planejado das linhas, as células de velocidade (com a
-   camada ligada) e os três gráficos.
+   camada ligada) e os gráficos. O de intervalo só aparece se alguma linha tiver
+   intervalos suficientes; a gravação de exemplo tem poucos ônibus e às vezes não tem, e
+   aí a página precisa mostrar o aviso no lugar dele.
 3. Com uma linha escolhida, o diagrama espaço-tempo dela aparece com dados.
 """
 
@@ -64,10 +66,15 @@ camadas = {c["id"]: len(c["data"]) for c in json.loads(mapa.proto.json)["layers"
 print("camadas do mapa:", camadas)
 if any(camadas.get(c, 0) == 0 for c in ("celulas", "trajetos", "rastros", "onibus")):
     falhas.append(f"mapa incompleto: {camadas}")
+com_intervalos = not dados.mais_irregulares(dados.intervalos_por_linha(con, 24)).empty
+esperados = 3 if com_intervalos else 2
 graficos = len(at.get("vega_lite_chart"))
-print("gráficos:", graficos)
-if graficos != 3:
-    falhas.append(f"{graficos} gráficos em vez de 3")
+print(f"gráficos: {graficos} (com o de intervalo: {com_intervalos})")
+if graficos != esperados:
+    falhas.append(f"{graficos} gráficos em vez de {esperados}")
+aviso_intervalo = any("ponto de controle" in i.value for i in at.info)
+if aviso_intervalo == com_intervalos:
+    falhas.append("aviso do intervalo não bate com os dados")
 
 at.multiselect(key="linhas").set_value([mais_onibus]).run()
 for erro in at.exception:

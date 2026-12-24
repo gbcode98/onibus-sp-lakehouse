@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -767,3 +768,26 @@ def test_pergunta_vazia_avisa(pagina, perguntas):
 
     [aviso] = at.warning
     assert aviso.value == "Escreva uma pergunta."
+
+
+# ------------------------------------------------------------------ script do CI
+
+CONFERIR = Path(__file__).parents[1] / "scripts" / "conferir_painel.py"
+
+
+@pytest.mark.parametrize("intervalos", [4, 1], ids=["com_intervalo", "poucos_intervalos"])
+def test_conferencia_do_ci_aceita_a_pagina_com_e_sem_o_grafico_de_intervalo(
+    pagina, monkeypatch, capsys, intervalos
+):
+    # A gravação de exemplo do CI tem poucos ônibus: às vezes nenhuma linha chega a
+    # INTERVALOS_MINIMOS, e aí o gráfico de intervalo dá lugar a um aviso.
+    def poucos():
+        return _intervalos().assign(intervalos=intervalos)
+
+    monkeypatch.setitem(ConexaoFalsa.RESPOSTAS, "FROM gold.headway_linha_hora", poucos)
+
+    runpy.run_path(str(CONFERIR), run_name="__main__")
+
+    saida = capsys.readouterr().out
+    assert saida.rstrip().endswith("painel OK")
+    assert f"com o de intervalo: {intervalos >= dados.INTERVALOS_MINIMOS}" in saida
