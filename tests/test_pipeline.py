@@ -95,6 +95,27 @@ def test_token_recusado_espera_cada_vez_mais_e_sem_traceback(kafka, caplog):
     assert all(r.exc_info is None for r in recusas)
 
 
+def test_resposta_sem_posicoes_vira_aviso_sem_traceback(kafka, caplog):
+    from onibus.sptrans import RespostaSemPosicoes
+
+    class FonteComNulo:
+        chamadas = 0
+
+        def capturar(self):
+            self.chamadas += 1
+            if self.chamadas == 1:
+                raise RespostaSemPosicoes("A API Olho Vivo respondeu sem posições ('null').")
+            return AGORA, {"l": []}
+
+    fonte = FonteComNulo()
+    esperas: list[float] = []
+    rodar(Produtor(fonte, kafka, "t"), 30, parar=lambda: fonte.chamadas >= 2, dormir=esperas.append)
+    [aviso] = [r for r in caplog.records if "sem posições" in r.getMessage()]
+    assert aviso.levelname == "WARNING"
+    assert aviso.exc_info is None
+    assert [round(e) for e in esperas] == [30]  # o intervalo normal, sem espera maior
+
+
 def test_mensagens_invalidas_sao_contadas_e_ignoradas():
     bons = json.dumps({"prefixo": 7, "codigo_linha": "33", "latitude": "-23.5", "acessivel": "sim"})
     linhas, invalidas = mensagens_para_linhas(

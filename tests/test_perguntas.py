@@ -13,9 +13,16 @@ from onibus import cli
 from onibus.perguntas import catalogo, responder
 from onibus.perguntas.modelo import ClienteOllama, ModeloIndisponivel
 from onibus.perguntas.responder import ConsultaInvalida, Resposta, perguntar
-from onibus.perguntas.validacao import LIMITE_DE_LINHAS, SqlRecusado, validar
+from onibus.perguntas.validacao import LIMITE_DE_LINHAS, SqlRecusado, formatar, validar
 
 # ------------------------------------------------------------------ trava do SQL
+
+
+def test_formatar_quebra_o_sql_em_linhas_e_tolera_texto_invalido():
+    assert formatar("SELECT letreiro, count(*) AS n FROM gold.x GROUP BY letreiro LIMIT 5") == (
+        "SELECT\n  letreiro,\n  COUNT(*) AS n\nFROM gold.x\nGROUP BY\n  letreiro\nLIMIT 5"
+    )
+    assert formatar("isto não é sql (") == "isto não é sql ("
 
 
 def test_select_na_gold_passa_com_limite():

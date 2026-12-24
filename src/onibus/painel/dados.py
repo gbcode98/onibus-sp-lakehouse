@@ -35,6 +35,9 @@ _LETREIRO = re.compile(r"[0-9A-Z]{1,8}-[0-9]{1,3}")
 # Linhas com menos deslocamentos que isso na janela ficam fora dos rankings: poucos
 # trechos dão uma média instável.
 DESLOCAMENTOS_MINIMOS = 3
+# Média de um ou dois intervalos não diz se a linha está irregular: pode ser uma passagem que
+# o GPS não pegou.
+INTERVALOS_MINIMOS = 3
 MEIA_CELULA_GRAUS = 0.005  # a gold agrupa em células de 0,01°
 
 
@@ -383,8 +386,10 @@ def mais_lentas(linhas: pd.DataFrame, n: int = 12) -> pd.DataFrame:
 
 def mais_irregulares(intervalos: pd.DataFrame, n: int = 12) -> pd.DataFrame:
     """Linhas cujo intervalo observado mais passa do planejado."""
-    intervalos = numeros(intervalos, ["observado_min", "planejado_min"])
-    com_plano = intervalos[intervalos["planejado_min"] > 0].copy()
+    intervalos = numeros(intervalos, ["intervalos", "observado_min", "planejado_min"])
+    com_plano = intervalos[
+        (intervalos["planejado_min"] > 0) & (intervalos["intervalos"] >= INTERVALOS_MINIMOS)
+    ].copy()
     com_plano["razao"] = com_plano["observado_min"] / com_plano["planejado_min"]
     resultado = com_plano.nlargest(n, "razao")
     resultado["linha"] = rotulo_linha(resultado)

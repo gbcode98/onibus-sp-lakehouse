@@ -1,4 +1,5 @@
--- Velocidade operacional por linha, sentido e hora (horário de São Paulo).
+-- Velocidade operacional por linha, sentido e hora (horário de São Paulo): só o tempo em que
+-- o ônibus está rodando a linha (veja macros/em_operacao.sql).
 -- Incremental: cada execução recalcula só as horas da janela de reprocessamento e substitui
 -- essas horas na tabela (macros/incremental_por_periodo.sql).
 {{
@@ -12,15 +13,9 @@
 }}
 
 with deslocamentos as (
-    select
-        d.*,
-        date_trunc('hour', d.posicao_em) as inicio_hora,
-        d.posicao_em at time zone '{{ var("fuso") }}' as posicao_local
-    from {{ ref('int_deslocamentos') }} as d
-    where d.velocidade_plausivel
-    {% if is_incremental() %}
-        and d.posicao_em >= {{ inicio_da_janela('inicio_hora', this) }}
-    {% endif %}
+    -- Sem parada longa (fim de linha, garagem) e sem ônibus fora de operação: veja
+    -- macros/em_operacao.sql.
+    {{ deslocamentos_em_operacao() }}
 )
 
 select

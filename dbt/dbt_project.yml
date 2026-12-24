@@ -15,6 +15,13 @@ vars:
   fuso: America/Sao_Paulo
   # Deslocamento acima disso é salto de GPS, não velocidade real.
   velocidade_maxima_kmh: 100
+  # Na velocidade, um ônibus que andou menos que isso na hora (em trechos a 5 km/h ou mais)
+  # está fora de operação: parado na garagem ou no terminal com o GPS ligado.
+  minimo_andando_por_hora_m: 500
+  # Na velocidade, mais que parada_longa_min minutos seguidos abaixo de parada_kmh é o ônibus
+  # esperando a próxima viagem no fim da linha (ou na garagem), não trânsito.
+  parada_kmh: 1
+  parada_longa_min: 10
   # Um ônibus "passou" pelo ponto de controle se chegou a menos disso dele.
   raio_passagem_m: 300
   # Quanto do fim de cada tabela incremental é recalculado a cada execução. Precisa passar

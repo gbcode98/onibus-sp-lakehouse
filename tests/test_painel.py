@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -130,14 +131,19 @@ def _linhas() -> pd.DataFrame:
 def _intervalos() -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "letreiro": ["917H-10", "8000-10", "875A-10"],
-            "sentido": [1, 1, 1],
-            "nome_linha": ["Term. Pirituba - Metrô", "Term. Lapa - Pça. Ramos", "Aeroporto"],
-            "intervalos": [4, 3, 2],
-            "observado_min": [20.0, 9.0, 5.0],
-            "planejado_min": [10.0, 10.0, 0.0],
-            "comboios": [0, 1, 0],
-            "buracos": [2, 0, 0],
+            "letreiro": ["917H-10", "8000-10", "875A-10", "701U-10"],
+            "sentido": [1, 1, 1, 1],
+            "nome_linha": [
+                "Term. Pirituba - Metrô",
+                "Term. Lapa - Pça. Ramos",
+                "Aeroporto",
+                "Metrô Santana - Cid. Universitária",
+            ],
+            "intervalos": [4, 3, 2, 2],
+            "observado_min": [20.0, 9.0, 5.0, 80.0],
+            "planejado_min": [10.0, 10.0, 0.0, 10.0],
+            "comboios": [0, 1, 0, 0],
+            "buracos": [2, 0, 0, 2],
         }
     )
 
@@ -366,7 +372,7 @@ def test_rotulo_mostra_o_sentido():
     assert dados.rotulo_linha(df).tolist() == ["A → x", "B ← y"]
 
 
-def test_mais_irregulares_ordena_pela_razao_e_ignora_sem_plano():
+def test_mais_irregulares_ordena_pela_razao_e_ignora_sem_plano_ou_com_poucos_intervalos():
     irregulares = dados.mais_irregulares(_intervalos())
 
     assert irregulares["letreiro"].tolist() == ["917H-10", "8000-10"]
@@ -520,6 +526,17 @@ def test_pagina_mostra_indicadores_mapa_e_graficos(pagina):
     assert len(at.get("vega_lite_chart")) == 3
     # Nenhuma pergunta feita: o modelo não é chamado e não aparece resposta.
     assert not at.success and not at.error and not at.code
+
+
+def test_saude_dos_dados_tem_eixo_por_hora_e_nao_encolhe_sem_rejeicao(pagina):
+    at = pagina.run()
+
+    especificacao = json.loads(at.get("vega_lite_chart")[-1].proto.spec)
+    x, y = especificacao["encoding"]["x"], especificacao["encoding"]["y"]
+    # Duas horas de dados: uma marca a cada hora.
+    assert x["axis"]["tickCount"] == 1
+    # Rejeição máxima de 0,99%: o eixo vai até 1%.
+    assert y["scale"]["domain"] == [0, 1.0]
 
 
 def test_camada_de_velocidade_por_regiao(pagina):
@@ -697,7 +714,7 @@ def test_pergunta_digitada_mostra_resposta_tabela_e_sql(pagina, perguntas):
     # O "$" não vira fórmula no Markdown do Streamlit.
     assert at.success[0].value == "A mais lenta custa R\\$ 0."
     assert at.dataframe[-1].value.equals(LENTAS)
-    assert at.code[0].value == "SELECT 1 FROM gold.x"
+    assert at.code[0].value == "SELECT\n  1\nFROM gold.x"  # formatado para ler
     assert at.code[0].language == "sql"
 
 
@@ -730,7 +747,7 @@ def test_pergunta_sem_sql_que_funcione_mostra_o_erro(pagina, perguntas):
 
     assert "em 2 tentativas" in at.error[0].value
     assert "o Trino deu erro: z" in at.error[0].value
-    assert at.code[0].value == "SELECT y"
+    assert at.code[0].value == "SELECT\n  y"
 
 
 def test_sem_ollama_explica_como_subir(pagina, perguntas):
@@ -751,3 +768,26 @@ def test_pergunta_vazia_avisa(pagina, perguntas):
 
     [aviso] = at.warning
     assert aviso.value == "Escreva uma pergunta."
+
+
+# ------------------------------------------------------------------ script do CI
+
+CONFERIR = Path(__file__).parents[1] / "scripts" / "conferir_painel.py"
+
+
+@pytest.mark.parametrize("intervalos", [4, 1], ids=["com_intervalo", "poucos_intervalos"])
+def test_conferencia_do_ci_aceita_a_pagina_com_e_sem_o_grafico_de_intervalo(
+    pagina, monkeypatch, capsys, intervalos
+):
+    # A gravação de exemplo do CI tem poucos ônibus: às vezes nenhuma linha chega a
+    # INTERVALOS_MINIMOS, e aí o gráfico de intervalo dá lugar a um aviso.
+    def poucos():
+        return _intervalos().assign(intervalos=intervalos)
+
+    monkeypatch.setitem(ConexaoFalsa.RESPOSTAS, "FROM gold.headway_linha_hora", poucos)
+
+    runpy.run_path(str(CONFERIR), run_name="__main__")
+
+    saida = capsys.readouterr().out
+    assert saida.rstrip().endswith("painel OK")
+    assert f"com o de intervalo: {intervalos >= dados.INTERVALOS_MINIMOS}" in saida

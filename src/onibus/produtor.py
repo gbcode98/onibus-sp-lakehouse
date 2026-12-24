@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from onibus.fontes import Fonte
-from onibus.sptrans import ErroAutenticacao, achatar
+from onibus.sptrans import ErroAutenticacao, RespostaSemPosicoes, achatar
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +113,8 @@ def rodar(
             recusas += 1
             espera = min(max(intervalo_segundos, 1) * 2**recusas, ESPERA_MAXIMA_S)
             log.error("%s Nova tentativa em %.0f s.", erro, espera)
+        except RespostaSemPosicoes as erro:  # falha passageira da API: aviso, sem traceback
+            log.warning("%s Tento de novo no próximo intervalo.", erro)
         except Exception:
             log.exception("Falha no ciclo de captura; tento de novo no próximo intervalo")
         restante = espera - (time.monotonic() - inicio)

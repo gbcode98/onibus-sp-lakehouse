@@ -55,6 +55,14 @@ def validar(sql: str, limite: int = LIMITE_DE_LINHAS) -> str:
     return consulta.sql(dialect="trino", comments=False)
 
 
+def formatar(sql: str) -> str:
+    """O SQL em várias linhas, para ler na tela (o modelo costuma escrever numa linha só)."""
+    try:
+        return sqlglot.transpile(sql, read="trino", write="trino", pretty=True)[0]
+    except (ParseError, IndexError):
+        return sql
+
+
 def _conferir_tabela(tabela: exp.Table, ctes: set[str]) -> None:
     if not isinstance(tabela.this, exp.Identifier):
         # TABLE(system.query(...)) e outras funções de tabela.

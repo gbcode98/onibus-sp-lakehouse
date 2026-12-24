@@ -1,6 +1,8 @@
 -- Velocidade por região: grade de 0,01° (cerca de 1,1 km x 1 km) e hora.
--- Mostra onde o trânsito trava, independentemente da linha. Incremental como
--- velocidade_linha_hora: só as horas da janela de reprocessamento são recalculadas.
+-- Mostra onde o trânsito trava, independentemente da linha. Como em velocidade_linha_hora,
+-- só entra o tempo em que o ônibus está rodando (senão o terminal e a garagem viram as
+-- regiões mais lentas) e só
+-- as horas da janela de reprocessamento são recalculadas.
 {{
     config(
         materialized='incremental',
@@ -12,15 +14,9 @@
 }}
 
 with deslocamentos as (
-    select
-        d.*,
-        date_trunc('hour', d.posicao_em) as inicio_hora,
-        d.posicao_em at time zone '{{ var("fuso") }}' as posicao_local
-    from {{ ref('int_deslocamentos') }} as d
-    where d.velocidade_plausivel
-    {% if is_incremental() %}
-        and d.posicao_em >= {{ inicio_da_janela('inicio_hora', this) }}
-    {% endif %}
+    -- Sem parada longa (fim de linha, garagem) e sem ônibus fora de operação: veja
+    -- macros/em_operacao.sql.
+    {{ deslocamentos_em_operacao() }}
 )
 
 select
