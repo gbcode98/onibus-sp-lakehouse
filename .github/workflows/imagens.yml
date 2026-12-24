@@ -13,8 +13,6 @@ on:
       linha:
         description: Linha do mapa e do diagrama espaço-tempo (vazio = a com mais ônibus agora)
         default: ""
-  push:  # TESTE: sai antes do PR
-    branches: [imagens-painel]
 
 concurrency:
   group: imagens

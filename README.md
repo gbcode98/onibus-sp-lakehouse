@@ -20,6 +20,26 @@ O objetivo final é responder, quase em tempo real, perguntas como:
 - Os ônibus passam no intervalo que a SPTrans programou?
 - Onde os ônibus andam em comboio (vários da mesma linha colados) e onde há buracos de horário?
 
+## O painel
+
+![Mapa do painel com uma linha escolhida: os ônibus andando sobre o trajeto planejado, cada um com o caminho dos últimos 10 minutos](docs/imagens/mapa.gif)
+
+Todas as imagens são de dados reais da API Olho Vivo. O GIF junta as atualizações do mapa de uma linha ao longo de 12 minutos, uma por minuto, aceleradas.
+
+![Painel com a cidade inteira: indicadores e mapa com quase 7 mil ônibus](docs/imagens/painel.png)
+
+Com uma linha escolhida no filtro, o mapa mostra os ônibus dela sobre o trajeto planejado, e o diagrama espaço-tempo mostra cada ônibus percorrendo o trajeto. Os traços deitados no km 0 e no fim do trajeto são ônibus esperando a próxima viagem no terminal.
+
+![Linha escolhida no filtro: ônibus, caminho feito e trajeto planejado](docs/imagens/linha.png)
+
+![Diagrama espaço-tempo da linha, ida e volta](docs/imagens/espaco-tempo.png)
+
+![Linhas mais lentas e intervalo entre ônibus comparado ao planejado](docs/imagens/graficos.png)
+
+![Pergunta em português, com a resposta, a tabela e o SQL que o modelo escreveu](docs/imagens/perguntas.png)
+
+As imagens saem do workflow manual [Imagens do painel](.github/workflows/imagens.yml). Ele sobe a stack com a API ao vivo (o token fica no segredo `SPTRANS_TOKEN` do repositório), deixa 90 minutos de posições acumularem, atualiza a gold e tira os prints com o Playwright ([`scripts/capturar_painel.py`](scripts/capturar_painel.py)). As imagens ficam como artefato da execução, para conferir antes de irem para `docs/imagens`. Rodar o painel com dados reais também mostrou problemas que a gravação sintética não tinha; eles estão em [Decisões de projeto](#decisões-de-projeto).
+
 ## Etapas do projeto
 
 O projeto é construído em etapas, e cada uma vira um pull request.
@@ -124,6 +144,8 @@ Cada veículo vira um evento com nomes legíveis:
 O GTFS é a programação oficial no formato padrão de transporte público: linhas, viagens, paradas, trajetos e intervalos planejados. Na SPTrans, ele inclui também o metrô e os trens da CPTM. No site da SPTrans, o download exige login. Por isso, o projeto usa o espelho público da [Mobility Database](https://mobilitydatabase.org) (feed `mdb-8`, a cópia oficial atualizada diariamente). Dá para trocar a fonte com `GTFS_URL`.
 
 A ligação com a API é direta: o `route_id` do GTFS é o letreiro, e o `trip_id` é `<letreiro>-<direction_id>`, em que `direction_id` 0/1 corresponde ao sentido 1/2 da API.
+
+No arquivo da SPTrans, a palavra que começa com letra acentuada vem com as duas primeiras letras trocadas de caixa: "Jd. âNgela", "Pça. Da áRvore", "Term. áGua Espraiada". A carga corrige para "Jd. Ângela" e as outras nos nomes das linhas e nos destinos.
 
 ## Como rodar
 
@@ -251,7 +273,8 @@ docker compose up -d
 ### Gold
 
 - **Velocidade a partir do GPS.** `int_deslocamentos` liga cada posição à anterior do mesmo ônibus na mesma viagem e calcula distância (`great_circle_distance`) e velocidade. Intervalos com menos de 10 s amplificam o erro do GPS, e intervalos com mais de 5 min escondem o trajeto real: os dois ficam de fora. Acima de 100 km/h é salto de GPS, marcado como implausível.
-- **Ônibus fora de operação não é linha lenta.** A API manda também a posição dos ônibus parados na garagem ou no terminal com o GPS ligado, ainda com o letreiro da linha. O ruído do GPS faz esses ônibus "andarem" de 0,1 a 1 km/h: com os dados ao vivo, as "linhas mais lentas" eram todas assim, abaixo de 1 km/h. Por isso, nas tabelas de velocidade, só entra na hora o ônibus que andou pelo menos 500 m em trechos a 5 km/h ou mais (`minimo_andando_por_hora_m`). Um ônibus em serviço passa disso em poucos minutos, mesmo no trânsito parado.
+- **Ônibus fora de operação não é linha lenta.** A API manda também a posição dos ônibus parados na garagem ou no terminal com o GPS ligado, ainda com o letreiro da linha. O ruído do GPS faz esses ônibus "andarem" de 0,1 a 1 km/h: com os dados ao vivo, as "linhas mais lentas" eram todas assim, abaixo de 1 km/h. Por isso, nas tabelas de velocidade, só entra na hora o ônibus que andou pelo menos 500 m em trechos a 5 km/h ou mais (`minimo_andando_por_hora_m`), contados naquela linha e sentido: o ônibus que acabou de chegar ao terminal e espera já no sentido de volta ainda não está rodando a volta. Um ônibus em serviço passa disso em poucos minutos, mesmo no trânsito parado.
+- **A espera no fim da linha não é trânsito.** Entre uma viagem e outra, o ônibus fica parado no terminal, às vezes por mais de meia hora (no diagrama espaço-tempo, são os traços deitados no km 0 e no fim do trajeto). Esse tempo dividia os quilômetros de uma hora inteira e deixava linhas a menos de 4 km/h. Por isso, mais de 10 minutos seguidos abaixo de 1 km/h (`parada_longa_min`, `parada_kmh`) não entram na velocidade; no ponto e no semáforo o ônibus fica bem menos. A espera continua a mesma quando o ônibus troca de sentido no terminal (o trecho seguinte começa logo depois e no mesmo lugar). As duas regras ficam numa macro só ([`em_operacao.sql`](dbt/macros/em_operacao.sql)), usada pela velocidade por linha e por região.
 - **Incremental por janela de tempo.** Os modelos intermediários e a gold não são reconstruídos a cada 15 minutos. Cada execução recalcula só a **janela de reprocessamento**: do fim do que já está gravado menos 70 minutos (`janela_reprocessamento_min`) até agora. Ela é maior que o atraso máximo que a silver aceita (60 minutos), então uma posição que chega atrasada ainda entra no cálculo. A estratégia `substituir_periodo` ([macro própria](dbt/macros/incremental_por_periodo.sql)) troca a janela inteira pelo resultado novo. Ao contrário de um `MERGE` por chave, ela também tira o que deixou de existir (por exemplo, o trecho que uma posição atrasada dividiu em dois). A troca é um `MERGE` só, um commit só no Iceberg: quem lê a tabela (o painel) vê a versão anterior ou a nova, nunca a janela apagada e ainda não regravada. O CI confere que cada execução incremental gera um snapshot só por tabela. Como a janela parte do que já está gravado, uma execução que falha é coberta pela seguinte. O histórico fica inteiro: o intervalo entre ônibus de meses atrás continua na tabela.
 - **Regularidade, não atraso.** O GTFS da SPTrans é baseado em frequência ("um ônibus a cada 10 min"), sem horário fixo de partida. Por isso a métrica certa é o intervalo entre ônibus (*headway*): ele é medido onde cada ônibus passa pelo **ponto de controle** (o ponto do traçado oficial na metade do trajeto) e comparado ao intervalo planejado em `frequencies.txt`. Intervalo menor que 1/4 do planejado é **comboio**, maior que o dobro é **buraco**.
 - **A passagem certa no ponto de controle.**
@@ -260,7 +283,7 @@ docker compose up -d
   - **Ônibus parado perto do ponto.** Uma visita que continua uma já gravada antes da janela de reprocessamento não gera uma segunda passagem.
   - **Troca de GTFS.** Os pontos de controle são incrementais por `shape_id`: um trajeto que sai do GTFS continua com o seu ponto, e as passagens das últimas horas dele não somem no reprocessamento.
 - **Velocidade por região.** Uma grade de 0,01° (cerca de 1 km) mostra onde o trânsito trava, independentemente da linha. É ela que pinta as células da camada "Velocidade por região" do mapa do painel.
-- **Testes em três níveis.** Os **testes unitários do dbt** verificam a lógica com dados fixos: 150 m em 30 s têm de dar 18 km/h, um ônibus parado na garagem não pode entrar na velocidade da linha, uma sequência de passagens tem de dar o intervalo e os comboios esperados, um ônibus que cruza o raio entre duas posições tem de ter a passagem interpolada, o planejado tem de ser o da hora de partida, e o caminho incremental de cada modelo só pode recalcular a janela, sem perder a posição atrasada. Os **testes de dados** verificam chaves únicas, valores aceitos e limites de velocidade nos dados reais. Nas tabelas que crescem, eles olham só os últimos 2 dias (`dias_testados`): o incremental reescreve só a janela de reprocessamento, então o que é mais antigo não muda mais, e testar o histórico inteiro a cada 15 minutos ficaria mais caro a cada dia sem verificar nada novo. O **`source freshness`** avisa se a silver parou de receber dados.
+- **Testes em três níveis.** Os **testes unitários do dbt** verificam a lógica com dados fixos: 150 m em 30 s têm de dar 18 km/h, um ônibus parado na garagem ou esperando no fim da linha não pode entrar na velocidade da linha, uma sequência de passagens tem de dar o intervalo e os comboios esperados, um ônibus que cruza o raio entre duas posições tem de ter a passagem interpolada, o planejado tem de ser o da hora de partida, e o caminho incremental de cada modelo só pode recalcular a janela, sem perder a posição atrasada. Os **testes de dados** verificam chaves únicas, valores aceitos e limites de velocidade nos dados reais. Nas tabelas que crescem, eles olham só os últimos 2 dias (`dias_testados`): o incremental reescreve só a janela de reprocessamento, então o que é mais antigo não muda mais, e testar o histórico inteiro a cada 15 minutos ficaria mais caro a cada dia sem verificar nada novo. O **`source freshness`** avisa se a silver parou de receber dados.
 
 ### Orquestração
 
@@ -282,7 +305,7 @@ docker compose up -d
 - **Diagrama espaço-tempo.** Ao escolher uma linha, cada posição dos ônibus dela é projetada no ponto mais próximo do trajeto planejado (até 300 m da rota), e o gráfico mostra o quilômetro do trajeto ao longo do tempo, um traço por ônibus e viagem, separado em ida e volta. A inclinação é a velocidade; traços colados são comboio; vão grande é buraco. Numa linha circular, o terminal fica perto do km 0 e do último km ao mesmo tempo: um ônibus parado ali "pularia" de uma ponta à outra do gráfico, e esse avanço impossível é descartado. A janela vai até 3 horas, porque a projeção compara cada posição com todos os pontos do trajeto.
 - **Velocidade por região é opcional.** As células de ~1 km coloridas pela velocidade ficam numa camada que se liga no painel, para não cobrir as rotas.
 - **Nada digitado entra no SQL.** A janela vem de uma lista fixa (1, 3 ou 24 horas) e é conferida antes de virar número na consulta. O filtro de linhas é aplicado depois, no pandas. Os letreiros que buscam o trajeto planejado só entram na consulta se tiverem o formato de letreiro da SPTrans (`8000-10`).
-- **Médias que não enganam.** A velocidade de uma linha em várias horas é o total de km dividido pelo total de horas rodando, e não a média das médias de cada hora. Linhas com menos de 3 trechos na janela ficam fora do ranking das mais lentas.
+- **Médias que não enganam.** A velocidade de uma linha em várias horas é o total de km dividido pelo total de horas rodando, e não a média das médias de cada hora. Linhas com menos de 3 trechos na janela ficam fora do ranking das mais lentas, e linhas com menos de 3 intervalos ficam fora do ranking de intervalo: a média de um intervalo só pode ser uma passagem que o GPS não pegou.
 - **Cores com função.** As células do mapa usam uma rampa de um só azul, validada como escala ordinal: mais escuro = mais lento. A mesma rampa colore os ônibus e o caminho de cada um, então "escuro = lento" vale no mapa inteiro. O trajeto planejado fica em cinza claro, para o que aconteceu de fato se destacar. Cada gráfico tem dica ao passar o mouse e uma tabela com os números ("Ver tabela"), para não depender só da cor.
 - **Sem chave nem conta.** O mapa base é o da Carto, com dados do OpenStreetMap. Quem clona o projeto roda o painel sem cadastrar nada.
 - **Falha vira aviso.** Com o Trino fora ou a gold ainda não criada, cada seção mostra um aviso, e a página continua de pé.
@@ -408,7 +431,8 @@ src/onibus/
 dados/exemplo/     gravação sintética sobre trajetos reais
 dbt/               projeto dbt da camada gold (staging, intermediario, gold, testes)
 docker/            imagens da aplicação (Python, também usada pelo painel), do Spark, do dbt e do Dagster; catálogos (o lakehouse e o só leitura das perguntas) e regras de acesso do Trino
-scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas, painel, perguntas)
+scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas, painel, perguntas); prints do README
+docs/imagens/      prints e GIF do painel com dados reais
 tests/             testes do pytest
 ```
 
