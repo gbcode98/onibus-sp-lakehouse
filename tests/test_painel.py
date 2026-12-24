@@ -532,7 +532,8 @@ def test_saude_dos_dados_tem_eixo_por_hora_e_nao_encolhe_sem_rejeicao(pagina):
 
     especificacao = json.loads(at.get("vega_lite_chart")[-1].proto.spec)
     x, y = especificacao["encoding"]["x"], especificacao["encoding"]["y"]
-    assert x["axis"]["tickCount"] == {"interval": "hour", "step": 1}
+    # Duas horas de dados: uma marca a cada hora.
+    assert x["axis"]["tickCount"] == 1
     # Rejeição máxima de 0,99%: o eixo vai até 1%.
     assert y["scale"]["domain"] == [0, 1.0]
 

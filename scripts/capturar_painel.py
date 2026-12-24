@@ -26,6 +26,15 @@ PERGUNTA = "Quais as 5 linhas mais lentas na última hora?"
 CSS = 'header[data-testid="stHeader"] { display: none !important; }'
 
 
+def sem_repetidos(quadros: list[Image.Image]) -> list[Image.Image]:
+    """Tira o quadro igual ao anterior: o mapa parado não precisa de dois quadros no GIF."""
+    resultado = quadros[:1]
+    for quadro in quadros[1:]:
+        if quadro.tobytes() != resultado[-1].tobytes():
+            resultado.append(quadro)
+    return resultado
+
+
 class Mapa:
     """Conta os pedidos em andamento ao mapa base da Carto (estilo, fontes e ladrilhos)."""
 
@@ -163,7 +172,9 @@ def capturar(
         ]
         # Todos os quadros com a mesma paleta: as cores do mapa não piscam entre eles.
         paleta = reduzidas[0].quantize(colors=255, method=Image.Quantize.MEDIANCUT)
-        gif = [img.quantize(palette=paleta, dither=Image.Dither.NONE) for img in reduzidas]
+        gif = sem_repetidos(
+            [img.quantize(palette=paleta, dither=Image.Dither.NONE) for img in reduzidas]
+        )
         gif[0].save(
             saida / "mapa.gif",
             save_all=True,
@@ -172,7 +183,7 @@ def capturar(
             loop=0,
             optimize=True,
         )
-        print(f"mapa.gif: {len(gif)} quadros")
+        print(f"mapa.gif: {len(gif)} quadros diferentes de {len(imagens)}")
 
         # 4. Uma pergunta ao modelo local, com a tabela e o SQL abertos.
         pagina.get_by_role("button", name=PERGUNTA, exact=True).click()
@@ -193,7 +204,10 @@ def main() -> None:
     argumentos.add_argument("--saida", type=Path, default=Path("imagens"))
     argumentos.add_argument("--quadros", type=int, default=12, help="quadros do GIF")
     argumentos.add_argument(
-        "--intervalo", type=int, default=30, help="segundos entre os quadros do GIF"
+        "--intervalo",
+        type=int,
+        default=60,
+        help="segundos entre os quadros do GIF (as posições do mapa mudam a cada minuto)",
     )
     argumentos.add_argument(
         "--canal", help='navegador instalado, como "chrome" (padrão: o Chromium do Playwright)'

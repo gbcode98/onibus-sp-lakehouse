@@ -542,11 +542,12 @@ def grafico_qualidade(qualidade: pd.DataFrame) -> None:
         alt.Chart(qualidade)
         .mark_line(color=AZUL, strokeWidth=2, point=alt.OverlayMarkDef(size=64, color=AZUL))
         .encode(
-            # Um ponto por hora: marcas no eixo também só de hora em hora.
+            # Um ponto por hora: pedindo uma marca por hora, o Vega escolhe o passo de 1 h (e
+            # não de 30 min). A forma {"interval": "hour"} quebra o Vega do Streamlit.
             x=alt.X(
                 "hora_local:T",
                 title=None,
-                axis=alt.Axis(format="%H:%M", tickCount={"interval": "hour", "step": 1}),
+                axis=alt.Axis(format="%H:%M", tickCount=max(1, len(qualidade) - 1)),
             ),
             y=alt.Y(
                 "pct_rejeitadas:Q",
