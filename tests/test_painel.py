@@ -455,6 +455,14 @@ def test_filtrar_linhas():
     assert len(dados.filtrar_linhas(_onibus(), [])) == 2
 
 
+def test_simulados_pelo_prefixo_com_s():
+    assert not dados.sao_simulados(_onibus())
+    assert not dados.sao_simulados(_onibus().iloc[0:0])
+    assert dados.sao_simulados(_onibus().assign(prefixo=["S10000", "S10001"]))
+    # Só o S seguido de números: um prefixo real com letra não vira simulação.
+    assert not dados.sao_simulados(_onibus().assign(prefixo=["SP123", "90301"]))
+
+
 def test_comando_do_painel_aponta_para_o_app():
     linha = comando_painel(8501)
 
@@ -584,6 +592,22 @@ def test_filtro_de_linha_vale_para_onibus_e_indicadores(pagina):
 def _vista_do_mapa(at: AppTest) -> dict:
     [mapa] = at.get("deck_gl_json_chart")
     return json.loads(mapa.proto.json)["initialViewState"]
+
+
+def test_pagina_avisa_quando_os_dados_sao_simulados(pagina, monkeypatch):
+    def avisos(at: AppTest) -> list[str]:
+        return [i.value for i in at.info if "Dados simulados" in i.value]
+
+    assert avisos(pagina.run()) == []
+
+    simulados = _onibus().assign(prefixo=["S10000", "S10001"])
+    monkeypatch.setitem(ConexaoFalsa.RESPOSTAS, "FROM silver.posicoes", lambda: simulados)
+    st.cache_data.clear()
+    at = pagina.run()
+
+    assert not at.exception
+    [aviso] = avisos(at)
+    assert "GTFS" in aviso and "começa com S" in aviso
 
 
 def test_mapa_nao_volta_sozinho_a_cada_atualizacao(pagina, monkeypatch):

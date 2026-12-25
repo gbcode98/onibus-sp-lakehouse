@@ -20,6 +20,19 @@ O objetivo final é responder, quase em tempo real, perguntas como:
 - Os ônibus passam no intervalo que a SPTrans programou?
 - Onde os ônibus andam em comboio (vários da mesma linha colados) e onde há buracos de horário?
 
+## Começo rápido
+
+Só precisa do Docker com Compose. Sem token da SPTrans, os ônibus são **simulados** sobre as linhas e os trajetos reais do GTFS, na cidade inteira (veja [Sem token](#sem-token-a-simulação-e-a-gravação-de-exemplo)):
+
+```bash
+git clone https://github.com/gbcode98/onibus-sp-lakehouse.git
+cd onibus-sp-lakehouse
+cp .env.example .env
+docker compose up -d --build
+```
+
+O painel abre em http://localhost:8501. A primeira subida constrói as imagens e baixa o GTFS, então leva alguns minutos. O mapa aparece logo depois, e os indicadores da gold vêm na primeira atualização, em até 15 minutos. Com um token da API, as posições passam a ser as reais (veja [Como rodar](#como-rodar)).
+
 ## O painel
 
 ![Mapa do painel com uma linha escolhida: os ônibus andando sobre o trajeto planejado, cada um com o caminho dos últimos 10 minutos](docs/imagens/mapa.gif)
@@ -155,9 +168,8 @@ Você precisa do Docker com Compose.
 
 ```bash
 cp .env.example .env
-# Com token: coloque SPTRANS_TOKEN=... no .env
-# Sem token: troque para FONTE=gravacao (usa a gravação de exemplo).
-# Se esquecer, o produtor percebe o token vazio, avisa no log e usa a gravação do mesmo jeito.
+# Com token: coloque SPTRANS_TOKEN=... no .env para as posições reais.
+# Sem token: os ônibus são simulados sobre o GTFS (o produtor avisa no log).
 docker compose up -d --build
 ```
 
@@ -227,11 +239,19 @@ docker compose exec painel onibus perguntar "Em que hora do dia os ônibus andam
 
 O modelo roda na CPU: num processador de 6 núcleos, cada pergunta levou de 13 s a 1 min (30 s em média), contando o SQL e a frase da resposta. Com o Ollama instalado fora do Docker (que usa a GPU no Windows e no Mac), aponte o painel para ele com `OLLAMA_URL=http://host.docker.internal:11434` no `.env`. Para usar outro modelo do Ollama (por exemplo, um maior, como o `qwen3.5:9b`, mais lento na CPU), troque `PERGUNTAS_MODELO`.
 
-### Sem token: a gravação de exemplo
+### Sem token: a simulação e a gravação de exemplo
 
-`dados/exemplo/gravacao-sintetica.jsonl` tem 6 capturas no formato exato de `GET /Posicao`. As **linhas e os trajetos são reais**: 8000-10 nos dois sentidos, 875A-10 e 917H-10, tirados do GTFS. Os **11 ônibus, os horários e os códigos internos são inventados**. Cada ônibus anda cerca de 150 m por captura sobre o trajeto oficial. Um ônibus de cada linha com três ou mais veículos só transmite a cada duas capturas, para exercitar a deduplicação, e um deles manda uma vez a coordenada 0,0, uma falha de GPS. Os dois ônibus da 917H-10 passam, um depois do outro, pelo ponto de controle do trajeto, o que alimenta o intervalo entre ônibus da gold. O arquivo é gerado por [`scripts/gerar_gravacao_sintetica.py`](scripts/gerar_gravacao_sintetica.py).
+Sem token (ou com `FONTE=simulacao`), o produtor baixa o GTFS e simula os ônibus da cidade inteira ([`simulacao.py`](src/onibus/simulacao.py)). A resposta tem o formato exato da API, então o resto do pipeline é o mesmo.
 
-Com `FONTE=gravacao`, o produtor reproduz o arquivo em loop e traz os horários para o presente. É assim que o CI roda. Se `INTERVALO_SEGUNDOS` for menor que o intervalo da gravação, a reprodução fica acelerada: uma volta só começa onde a anterior terminou, e os horários andam à frente do relógio.
+- **O que é real:** as linhas de ônibus, os trajetos e o intervalo planejado de cada faixa de horário, tirados do GTFS.
+- **O que é inventado:** os ônibus, a hora exata de saída, a velocidade e a lentidão. De cada terminal sai um ônibus a cada intervalo planejado, com atraso ou adiantamento sorteado e, às vezes, uma viagem a menos (buraco). Cada ônibus e cada linha têm um ritmo próprio, então o mais rápido alcança o da frente (comboio). O ônibus espera no terminal antes de sair, para nos pontos e anda mais devagar no pico e perto de alguns centros da cidade.
+- **O que os dados reais mostraram, reproduzido:** a linha circular aparece no sentido 1 na primeira metade da volta e no 2 na segunda; de vez em quando o GPS manda o ônibus, por uma posição, para o início do traçado; e, mais raramente, manda a coordenada 0,0.
+
+O prefixo dos ônibus simulados começa com **S** (os reais só têm números): o próprio dado diz que é simulado, e o painel mostra um aviso. São uns 10 mil ônibus no pico da tarde, 8 mil às 20h (eram 6 mil reais nessa hora, porque cada viagem simulada é um ônibus novo) e algumas centenas de madrugada. Comparada com 1h50 de dados reais no mesmo horário, a velocidade média das linhas fica parecida (de 8 a 13 km/h na simulação, de 6 a 13 km/h nos dados reais), há mais comboios (9% dos intervalos, contra 6%) e menos buracos (5%, contra 12%). Serve para ver o pipeline e o painel funcionando, não para tirar conclusões sobre o trânsito.
+
+A **gravação de exemplo**, `dados/exemplo/gravacao-sintetica.jsonl` tem 6 capturas no formato exato de `GET /Posicao`. As **linhas e os trajetos são reais**: 8000-10 nos dois sentidos, 875A-10 e 917H-10, tirados do GTFS. Os **11 ônibus, os horários e os códigos internos são inventados**. Cada ônibus anda cerca de 150 m por captura sobre o trajeto oficial. Um ônibus de cada linha com três ou mais veículos só transmite a cada duas capturas, para exercitar a deduplicação, e um deles manda uma vez a coordenada 0,0, uma falha de GPS. Os dois ônibus da 917H-10 passam, um depois do outro, pelo ponto de controle do trajeto, o que alimenta o intervalo entre ônibus da gold. O arquivo é gerado por [`scripts/gerar_gravacao_sintetica.py`](scripts/gerar_gravacao_sintetica.py).
+
+Com `FONTE=gravacao`, o produtor reproduz o arquivo em loop e traz os horários para o presente. É assim que o CI roda, porque o resultado é sempre o mesmo. Se `INTERVALO_SEGUNDOS` for menor que o intervalo da gravação, a reprodução fica acelerada: uma volta só começa onde a anterior terminou, e os horários andam à frente do relógio.
 
 Para ter uma gravação **real** e reproduzi-la depois:
 
@@ -245,7 +265,7 @@ A reprodução lê o arquivo uma captura por vez, a cada volta: uma gravação d
 
 ### Trocar a fonte
 
-Trocar `FONTE` e reiniciar o produtor basta: a bronze e a silver seguem lendo o mesmo tópico. Só que as posições já gravadas continuam nas tabelas, e os ônibus inventados da gravação de exemplo ficariam misturados aos reais. Para começar do zero, apague os volumes (tópico, tabelas, checkpoint do Spark e histórico do Dagster):
+Trocar `FONTE` e reiniciar o produtor basta: a bronze e a silver seguem lendo o mesmo tópico. Só que as posições já gravadas continuam nas tabelas, e os ônibus da simulação ou da gravação de exemplo ficariam misturados aos reais. Para começar do zero, apague os volumes (tópico, tabelas, checkpoint do Spark e histórico do Dagster):
 
 ```bash
 docker compose down -v
@@ -387,7 +407,9 @@ pytest          # sem internet e sem Docker: Kafka em memória, catálogo Iceber
 ruff check . && ruff format --check .
 ```
 
-O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor, conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações e disparam os alertas com execuções reais numa instância temporária do Dagster. Os testes do painel rodam a página inteira com o `AppTest` do Streamlit (sem navegador), com um Trino falso: indicadores, camadas do mapa, gráficos, filtro de linhas, troca de janela, a seção de perguntas e o aviso quando o Trino ou o Ollama estão fora. Os testes das perguntas tentam passar pela trava do SQL (escritas, outras camadas, metadados, funções de tabela, vários comandos, comentários) e simulam o modelo e o Ollama: o SQL recusado não chega ao Trino, o erro volta para o modelo e a resposta usa o resultado. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
+O `dbt parse` (na pasta `dbt/`) valida o projeto dbt sem precisar do Trino, e `dagster definitions validate -m onibus.orquestracao` valida ativos, jobs, agendas e sensor. Os testes da orquestração materializam o ativo do GTFS num catálogo SQLite, rodam o job de manutenção com um Trino falso, avaliam as agendas e o sensor, conferem que `AUTOMACOES_ATIVAS` liga e desliga as automações e disparam os alertas com execuções reais numa instância temporária do Dagster. Os testes do painel rodam a página inteira com o `AppTest` do Streamlit (sem navegador), com um Trino falso: indicadores, camadas do mapa, gráficos, filtro de linhas, troca de janela, a seção de perguntas e o aviso quando o Trino ou o Ollama estão fora. Os testes das perguntas tentam passar pela trava do SQL (escritas, outras camadas, metadados, funções de tabela, vários comandos, comentários) e simulam o modelo e o Ollama: o SQL recusado não chega ao Trino, o erro volta para o modelo e a resposta usa o resultado. Os testes da simulação usam um GTFS mínimo: só as linhas de ônibus com frequência entram, a saída segue o intervalo planejado (inclusive depois da meia-noite), a resposta tem o formato da API, a circular troca de sentido no meio da volta, o ônibus para no ponto e anda em velocidade de ônibus, e o mesmo ônibus no mesmo horário tem sempre a mesma coordenada. Os testes da camada silver precisam de Java 17 ou 21. Sem Java, eles são pulados e o restante roda normalmente.
+
+O CI também baixa o GTFS real e simula 10 minutos do pico da tarde ([`scripts/conferir_simulacao.py`](scripts/conferir_simulacao.py)): a cidade inteira, prefixos simulados, as circulares nos dois sentidos e velocidades de ônibus. Assim, uma mudança no formato do GTFS não quebra a simulação só na máquina de quem não tem token. O workflow manual [Imagens do painel](.github/workflows/imagens.yml), com a fonte `simulacao`, sobe a stack inteira sem token e tira os prints.
 
 No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. As agendas ficam desligadas e tudo passa pelo daemon do Dagster, como em produção:
 
@@ -422,6 +444,7 @@ No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação 
 src/onibus/
   sptrans.py       cliente da API Olho Vivo e conversão em eventos
   fontes.py        fonte ao vivo e reprodução de gravações
+  simulacao.py     ônibus simulados sobre o GTFS (sem token)
   produtor.py      publicação no Redpanda
   bronze.py        consumidor e escrita em micro-lotes no Iceberg
   gtfs.py          download e carga do GTFS nas tabelas silver
@@ -435,7 +458,7 @@ src/onibus/
 dados/exemplo/     gravação sintética sobre trajetos reais
 dbt/               projeto dbt da camada gold (staging, intermediario, gold, testes)
 docker/            imagens da aplicação (Python, também usada pelo painel), do Spark, do dbt e do Dagster; catálogos (o lakehouse e o só leitura das perguntas) e regras de acesso do Trino
-scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas, painel, perguntas); prints do README
+scripts/           gerador da gravação; conferências do CI (tabelas, Dagster, incremental, alertas, painel, perguntas, simulação); prints do README
 docs/imagens/      prints e GIF do painel com dados reais
 tests/             testes do pytest
 ```

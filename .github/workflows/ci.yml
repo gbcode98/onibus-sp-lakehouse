@@ -38,6 +38,8 @@ jobs:
         run: dbt parse --profiles-dir .
       - name: Validar as definições do Dagster
         run: dagster definitions validate -m onibus.orquestracao
+      - name: Simulação sobre o GTFS real (a fonte de quem não tem token)
+        run: python scripts/conferir_simulacao.py
 
   e2e:
     name: Pipeline completo (Docker + Redpanda + Spark + Iceberg + Trino + dbt + Dagster + Streamlit + Ollama)

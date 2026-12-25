@@ -4,6 +4,9 @@ name: Imagens do painel
 # e o GIF do README com o Playwright. Manual e demorado (mais de uma hora): precisa do
 # segredo SPTRANS_TOKEN. As imagens saem como artefato da execução, para conferir antes de
 # irem para docs/imagens.
+#
+# Com a fonte "simulacao", sobe a stack como quem não tem token (os ônibus simulados sobre o
+# GTFS) e não precisa do segredo: é o teste da simulação com a stack inteira.
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +16,11 @@ on:
       linha:
         description: Linha do mapa e do diagrama espaço-tempo (vazio = a com mais ônibus agora)
         default: ""
+      fonte:
+        description: De onde vêm as posições
+        type: choice
+        options: [api, simulacao]
+        default: api
 
 concurrency:
   group: imagens
@@ -23,12 +31,13 @@ permissions:
 
 jobs:
   imagens:
-    name: Prints do painel com dados ao vivo
+    name: Prints do painel (${{ inputs.fonte || 'api' }})
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
       MINUTOS: ${{ inputs.minutos || '90' }}
       LINHA: ${{ inputs.linha }}
+      FONTE: ${{ inputs.fonte || 'api' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -38,7 +47,15 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
+      - name: Configurar ambiente sem token (simulação)
+        if: env.FONTE == 'simulacao'
+        run: |
+          cp .env.example .env
+          sed -i 's/^FONTE=.*/FONTE=simulacao/' .env
+          grep -q '^SPTRANS_TOKEN=$' .env
+          sed -i 's/^PERGUNTAS_TIMEOUT_S=.*/PERGUNTAS_TIMEOUT_S=600/' .env
       - name: Configurar ambiente com o token
+        if: env.FONTE == 'api'
         env:
           SPTRANS_TOKEN: ${{ secrets.SPTRANS_TOKEN }}
         run: |
@@ -111,9 +128,17 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Tirar os prints
         run: python scripts/capturar_painel.py --linha "$LINHA" --saida imagens
+      - name: Conferir que a silver tem a cidade inteira, só com ônibus simulados
+        if: env.FONTE == 'simulacao'
+        run: |
+          docker compose exec -T trino trino --output-format TSV --execute "
+            SELECT count(DISTINCT prefixo), count_if(prefixo NOT LIKE 'S%')
+            FROM lakehouse.silver.posicoes" | tee contagem.tsv
+          # Só ônibus simulados, e muitos (a cidade inteira).
+          awk -F'\t' '{ exit !($1 > 3000 && $2 == 0) }' contagem.tsv
       - uses: actions/upload-artifact@v7
         with:
-          name: imagens-do-painel
+          name: imagens-do-painel-${{ env.FONTE }}
           path: imagens/
           if-no-files-found: error
       - name: Logs em caso de falha
