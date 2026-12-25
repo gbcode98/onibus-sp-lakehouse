@@ -678,6 +678,8 @@ def painel() -> None:
     linhas = tentar("velocidade_por_linha", horas)
     intervalos = tentar("intervalos_por_linha", horas)
     qualidade = tentar("qualidade_por_hora")
+    if dados.sao_simulados(onibus):
+        st.info(AVISO_SIMULACAO, icon=":material/science:")
 
     # A escolha atual entra nas opções: uma linha que ficou uns minutos sem ônibus
     # transmitindo não pode sumir do filtro (o Streamlit apagaria a seleção).
@@ -730,6 +732,13 @@ def painel() -> None:
     with direita:
         grafico_intervalos(intervalos)
     grafico_qualidade(qualidade)
+
+
+AVISO_SIMULACAO = (
+    "**Dados simulados.** Sem token da API Olho Vivo, os ônibus são inventados: andam sobre "
+    "as linhas e os trajetos reais do GTFS da SPTrans, no intervalo planejado, mas a hora de "
+    "saída, a velocidade e a lentidão são sorteadas. O prefixo deles começa com S."
+)
 
 
 st.set_page_config(page_title="Ônibus de SP ao vivo", page_icon="🚌", layout="wide")

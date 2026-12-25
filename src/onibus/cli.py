@@ -47,6 +47,17 @@ class Parada:
         self._evento.wait(max(segundos, 0))
 
 
+def _simulacao():
+    """Fonte simulada sobre o GTFS (baixado agora; sem ele, não há o que simular)."""
+    from onibus import gtfs
+    from onibus.retentativas import com_retentativas
+    from onibus.simulacao import FonteSimulacao
+
+    url = config.texto("GTFS_URL") or gtfs.URL_PADRAO
+    conteudo = com_retentativas(lambda: gtfs.baixar(url), "Download do GTFS", tentativas=5)
+    return FonteSimulacao.do_gtfs(conteudo)
+
+
 def _fonte(nome: str, gravacao: str):
     from onibus.fontes import FonteApi, FonteGravacao
     from onibus.sptrans import URL_PADRAO, ClienteOlhoVivo
@@ -59,7 +70,28 @@ def _fonte(nome: str, gravacao: str):
     if nome == "gravacao":
         log.info("Reproduzindo a gravação %s", gravacao)
         return FonteGravacao(gravacao)
-    raise SystemExit(f"FONTE desconhecida: {nome!r} (use api ou gravacao)")
+    if nome == "simulacao":
+        log.info("Simulando os ônibus sobre as linhas e os trajetos do GTFS")
+        return _simulacao()
+    raise SystemExit(f"FONTE desconhecida: {nome!r} (use api, gravacao ou simulacao)")
+
+
+def escolher_fonte(nome: str, gravacao: str | None):
+    """A fonte pedida. Sem token, em vez de reiniciar sem parar, o pipeline roda com a
+    simulação (a cidade inteira no painel); se nem o GTFS baixar, com a gravação de exemplo."""
+    gravacao = gravacao or GRAVACAO_DE_EXEMPLO
+    if nome == "api" and not config.texto("SPTRANS_TOKEN"):
+        log.warning(
+            "SPTRANS_TOKEN vazio: simulando os ônibus sobre o GTFS. Para dados ao vivo, gere "
+            "um token em https://www.sptrans.com.br/desenvolvedores/ e coloque no .env."
+        )
+        nome = "simulacao"
+        try:
+            return _fonte(nome, gravacao)
+        except Exception:
+            log.exception("A simulação não começou; usando a gravação de exemplo")
+            return _fonte("gravacao", gravacao)
+    return _fonte(nome, gravacao)
 
 
 def garantir_topico(brokers: str, topico: str, particoes: int) -> None:
@@ -94,17 +126,8 @@ def cmd_produtor(args: argparse.Namespace) -> None:
             "linger.ms": 50,
         }
     )
-    fonte = args.fonte
-    if fonte == "api" and not config.texto("SPTRANS_TOKEN"):
-        # Primeira subida sem .env: em vez de reiniciar sem parar, o pipeline roda com a
-        # gravação de exemplo e o painel mostra dados.
-        log.warning(
-            "SPTRANS_TOKEN vazio: usando a gravação de exemplo. Para dados ao vivo, gere um "
-            "token em https://www.sptrans.com.br/desenvolvedores/ e coloque no .env."
-        )
-        fonte = "gravacao"
     parada = Parada()
-    produtor = Produtor(_fonte(fonte, args.gravacao or GRAVACAO_DE_EXEMPLO), kafka, topico)
+    produtor = Produtor(escolher_fonte(args.fonte, args.gravacao), kafka, topico)
     rodar(produtor, args.intervalo, parada, dormir=parada.esperar)
 
 
@@ -274,7 +297,9 @@ def main(argv: list[str] | None = None) -> None:
 
     produtor = sub.add_parser("produtor", help="publica as posições no Redpanda")
     produtor.add_argument(
-        "--fonte", default=config.texto("FONTE", "api"), choices=("api", "gravacao")
+        "--fonte",
+        default=config.texto("FONTE", "api"),
+        choices=("api", "gravacao", "simulacao"),
     )
     produtor.add_argument("--gravacao", default=config.texto("GRAVACAO"))
     produtor.add_argument(

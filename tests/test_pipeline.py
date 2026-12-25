@@ -230,7 +230,8 @@ def test_fila_cheia_nao_marca_a_posicao_como_enviada():
     assert produtor.ciclo() == 11
 
 
-def test_sem_token_o_produtor_usa_a_gravacao_de_exemplo(monkeypatch, caplog):
+def _produtor_sem_token(monkeypatch):
+    """Roda ``onibus produtor`` sem token e devolve o produtor montado (sem o laço)."""
     import confluent_kafka
 
     import onibus.produtor
@@ -244,12 +245,41 @@ def test_sem_token_o_produtor_usa_a_gravacao_de_exemplo(monkeypatch, caplog):
         onibus.produtor, "rodar", lambda produtor, *a, **k: rodados.append(produtor)
     )
     monkeypatch.chdir(GRAVACAO_EXEMPLO.parents[2])
-
     cli.main(["produtor", "--fonte", "api", "--gravacao", ""])
-
     [produtor] = rodados
+    return produtor
+
+
+def test_sem_token_o_produtor_simula_sobre_o_gtfs(monkeypatch, caplog):
+    from test_simulacao import _zip
+
+    from onibus import gtfs
+    from onibus.simulacao import FonteSimulacao
+
+    urls = []
+    monkeypatch.setenv("GTFS_URL", "https://exemplo/gtfs.zip")
+    monkeypatch.setattr(gtfs, "baixar", lambda url: urls.append(url) or _zip())
+
+    produtor = _produtor_sem_token(monkeypatch)
+
+    assert isinstance(produtor._fonte, FonteSimulacao)
+    assert urls == ["https://exemplo/gtfs.zip"]
+    assert produtor.ciclo() > 0
+    assert "SPTRANS_TOKEN vazio: simulando" in caplog.text
+
+
+def test_sem_token_e_sem_gtfs_o_produtor_usa_a_gravacao_de_exemplo(monkeypatch, caplog):
+    from onibus import cli
+
+    def fora_do_ar():
+        raise OSError("sem internet")
+
+    monkeypatch.setattr(cli, "_simulacao", fora_do_ar)
+
+    produtor = _produtor_sem_token(monkeypatch)
+
     assert produtor.ciclo() == 11
-    assert "SPTRANS_TOKEN vazio" in caplog.text
+    assert "usando a gravação de exemplo" in caplog.text
 
 
 def test_parada_interrompe_a_espera():

@@ -163,6 +163,8 @@ services:
       FONTE: ${FONTE:-api}
       SPTRANS_TOKEN: ${SPTRANS_TOKEN:-}
       GRAVACAO: ${GRAVACAO:-/app/dados/exemplo/gravacao-sintetica.jsonl}
+      # FONTE=simulacao (ou sem token): os ônibus andam sobre as linhas deste GTFS.
+      GTFS_URL: ${GTFS_URL:-}
       INTERVALO_SEGUNDOS: ${INTERVALO_SEGUNDOS:-30}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:

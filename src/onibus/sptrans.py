@@ -41,7 +41,7 @@ class ClienteOlhoVivo:
         if not token:
             raise ErroAutenticacao(
                 "SPTRANS_TOKEN está vazio. Gere um token em "
-                "https://www.sptrans.com.br/desenvolvedores/ ou use FONTE=gravacao."
+                "https://www.sptrans.com.br/desenvolvedores/ ou use FONTE=simulacao."
             )
         self._token = token
         self._http = httpx.Client(base_url=url_base, timeout=timeout, transport=transporte)
@@ -58,7 +58,7 @@ class ClienteOlhoVivo:
         if resposta.json() is not True:
             raise ErroAutenticacao(
                 "A API Olho Vivo recusou o token (SPTRANS_TOKEN). Confira o aplicativo em "
-                "https://www.sptrans.com.br/desenvolvedores/ ou use FONTE=gravacao."
+                "https://www.sptrans.com.br/desenvolvedores/ ou use FONTE=simulacao."
             )
         self._autenticado = True
         log.info("Autenticado na API Olho Vivo")

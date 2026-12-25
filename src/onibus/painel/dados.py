@@ -360,6 +360,14 @@ def rotulo_linha(df: pd.DataFrame) -> pd.Series:
     return df["letreiro"] + " " + seta + " " + df["nome_linha"].fillna("")
 
 
+def sao_simulados(onibus: pd.DataFrame) -> bool:
+    """Ônibus da simulação (``FONTE=simulacao``): o prefixo começa com S; os reais só têm
+    números."""
+    if onibus.empty:
+        return False
+    return bool(onibus["prefixo"].astype(str).str.fullmatch(r"S\d+").any())
+
+
 def filtrar_linhas(df: pd.DataFrame, letreiros: list[str]) -> pd.DataFrame:
     if not letreiros or df.empty:
         return df
