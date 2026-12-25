@@ -1,7 +1,9 @@
 -- Passagens de cada ônibus pelo ponto de controle do seu trajeto.
 --
 -- Uma "visita" é o tempo em que o ônibus fica dentro do raio do ponto; a passagem é o
--- momento de maior aproximação. Se o mesmo ônibus volta depois de 20 min, é outra visita.
+-- momento de maior aproximação. Se o mesmo ônibus volta depois de 20 min, é outra visita,
+-- a não ser que ele não tenha sido visto em lugar nenhum nesse meio-tempo (até 2 h): aí o
+-- GPS só ficou mudo com o ônibus parado no ponto, e ele não saiu dali.
 -- O GPS manda uma posição a cada 30 s ou mais, e um ônibus rápido pode cruzar o raio entre
 -- duas delas: por isso também conta o ponto do trecho entre duas posições seguidas que passa
 -- mais perto do ponto de controle, com o momento interpolado.
@@ -17,7 +19,7 @@
 -- Incremental: recalcula as passagens da janela de reprocessamento. As posições começam
 -- 30 min antes da janela, para a visita em andamento no início dela ficar inteira. Uma
 -- visita que continua uma já gravada antes da janela (ônibus parado perto do ponto por mais
--- tempo que isso) não vira passagem nova.
+-- tempo que isso, ou com o GPS mudo) não vira passagem nova.
 {%- set raio = var('raio_passagem_m') %}
 {{
     config(
@@ -77,8 +79,19 @@ vizinhas as (
     window w as (partition by prefixo, letreiro order by posicao_em)
 ),
 
+-- vista_antes_em: a posição anterior do ônibus no mesmo traçado, perto do ponto ou não.
 posicoes as (
-    select prefixo, letreiro, sentido, trip_id, shape_id, posicao_em, latitude, longitude
+    select
+        prefixo,
+        letreiro,
+        sentido,
+        trip_id,
+        shape_id,
+        posicao_em,
+        latitude,
+        longitude,
+        lag(posicao_em) over (partition by prefixo, shape_id order by posicao_em)
+            as vista_antes_em
     from vizinhas
     where not coalesce(
         chegada_kmh > {{ var('velocidade_maxima_kmh') }}
@@ -97,6 +110,7 @@ perto as (
         p.trip_id,
         p.shape_id,
         p.posicao_em,
+        p.vista_antes_em,
         (p.longitude - c.longitude) * c.metros_por_grau_lon as x,
         (p.latitude - c.latitude) * 110574 as y
     from posicoes as p
@@ -145,6 +159,7 @@ candidatos as (
         trip_id,
         shape_id,
         posicao_em as momento,
+        vista_antes_em,
         sqrt(x * x + y * y) as distancia_m,
         true as na_amostra
     from perto
@@ -161,6 +176,7 @@ candidatos as (
             cast(round(t * date_diff('millisecond', anterior_em, posicao_em)) as bigint),
             anterior_em
         ) as momento,
+        anterior_em as vista_antes_em,
         sqrt(power(x0 + t * (x - x0), 2) + power(y0 + t * (y - y0), 2)) as distancia_m,
         false as na_amostra
     from projecoes
@@ -177,12 +193,16 @@ marcadas as (
     select
         *,
         case
-            when lag(momento) over (partition by prefixo, shape_id order by momento)
-                > momento - interval '20' minute
+            when lag(momento) over w > momento - interval '20' minute then 0
+            -- Nenhuma posição do ônibus desde a anterior no raio: o GPS ficou mudo, mas o
+            -- ônibus não saiu dali.
+            when lag(momento) over w > momento - interval '2' hour
+                and vista_antes_em <= lag(momento) over w
                 then 0
             else 1
         end as nova_visita
     from no_raio
+    window w as (partition by prefixo, shape_id order by momento)
 ),
 
 visitas as (
@@ -203,7 +223,11 @@ resumidas as (
         ) as ordem,
         count_if(na_amostra) over (partition by prefixo, shape_id, visita) as posicoes_no_raio,
         min(momento) over (partition by prefixo, shape_id, visita) as visita_inicio_em,
-        max(momento) over (partition by prefixo, shape_id, visita) as visita_fim_em
+        max(momento) over (partition by prefixo, shape_id, visita) as visita_fim_em,
+        -- A última posição do ônibus antes da visita.
+        first_value(vista_antes_em) over (
+            partition by prefixo, shape_id, visita order by momento, vista_antes_em
+        ) as vista_antes_da_visita
     from visitas
 ),
 
@@ -219,6 +243,7 @@ passagens as (
         posicoes_no_raio,
         visita_inicio_em,
         visita_fim_em,
+        vista_antes_da_visita,
         lag(momento) over (partition by prefixo, shape_id order by momento)
             as passagem_anterior_em
     from resumidas
@@ -252,6 +277,7 @@ com_partida as (
         pa.posicoes_no_raio,
         pa.visita_inicio_em,
         pa.visita_fim_em,
+        pa.vista_antes_da_visita,
         max(i.posicao_em) as partida_em
     from passagens as pa
     -- Depois da passagem anterior do mesmo ônibus: numa linha circular, a saída da volta
@@ -272,19 +298,21 @@ com_partida as (
         pa.distancia_m,
         pa.posicoes_no_raio,
         pa.visita_inicio_em,
-        pa.visita_fim_em
+        pa.visita_fim_em,
+        pa.vista_antes_da_visita
 )
 
 {% if is_incremental() %}
 ,
 
--- Visitas já gravadas antes da janela que podem continuar dentro dela.
+-- Visitas já gravadas antes da janela que podem continuar dentro dela: até 2 h de GPS mudo
+-- antes das posições da janela, que começam 30 min antes dela.
 gravadas as (
     select prefixo, shape_id, visita_fim_em
     from {{ this }}
     where passagem_em < {{ inicio_da_janela('passagem_em', this) }}
       and passagem_em >= {{ inicio_da_janela('passagem_em', this) }} - interval '1' day
-      and visita_fim_em >= {{ inicio_da_janela('passagem_em', this) }} - interval '50' minute
+      and visita_fim_em >= {{ inicio_da_janela('passagem_em', this) }} - interval '150' minute
 )
 {% endif %}
 
@@ -308,6 +336,12 @@ where c.passagem_em >= {{ inicio_da_janela('passagem_em', this) }}
       from gravadas as g
       where g.prefixo = c.prefixo
         and g.shape_id = c.shape_id
-        and g.visita_fim_em >= c.visita_inicio_em - interval '20' minute
+        and (
+            g.visita_fim_em >= c.visita_inicio_em - interval '20' minute
+            or (
+                g.visita_fim_em >= c.visita_inicio_em - interval '2' hour
+                and c.vista_antes_da_visita <= g.visita_fim_em
+            )
+        )
   )
 {% endif %}

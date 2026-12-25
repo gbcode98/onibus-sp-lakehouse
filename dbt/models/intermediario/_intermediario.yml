@@ -111,8 +111,8 @@ unit_tests:
   - name: passagem_no_momento_de_maior_aproximacao
     description: >
       O ônibus A está a 33 m do ponto às 12:00:30 e a 133 m do outro lado às 12:01:00: o
-      trecho entre as duas cruza o ponto a 1/5 do caminho, às 12:00:36. Ele volta às 12:40
-      (outra passagem; 39 min depois não é trecho). B fica a 111 m uma vez. C chega a 445 m:
+      trecho entre as duas cruza o ponto a 1/5 do caminho, às 12:00:36. Ele se afasta (às 12:20
+      está a 2,2 km) e volta às 12:40: outra passagem. B fica a 111 m uma vez. C chega a 445 m:
       fora do raio de 300 m.
     model: int_passagens
     overrides:
@@ -127,6 +127,7 @@ unit_tests:
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5018, longitude: -46.6}
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:00:30 UTC", latitude: -23.5003, longitude: -46.6}
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:01:00 UTC", latitude: -23.4988, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:20:00 UTC", latitude: -23.5200, longitude: -46.6}
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:40:00 UTC", latitude: -23.5000, longitude: -46.6}
           - {prefixo: "B", shape_id: "S", posicao_em: "2026-12-19 12:10:00 UTC", latitude: -23.5100, longitude: -46.6}
           - {prefixo: "B", shape_id: "S", posicao_em: "2026-12-19 12:10:30 UTC", latitude: -23.5010, longitude: -46.6}
@@ -165,8 +166,9 @@ unit_tests:
   - name: partida_pela_saida_do_inicio_do_tracado
     description: >
       O início do traçado fica ~11 km ao sul do ponto. A fica no início das 10:50 às 11:20
-      e passa pelo ponto às 12:00: partiu às 11:20. Às 13:00 passa de novo (linha circular)
-      sem ter sido visto no início depois da passagem anterior: sem partida. B passa às
+      e passa pelo ponto às 12:00: partiu às 11:20. Às 13:00 passa de novo (linha circular;
+      às 12:30 estava a 5,5 km) sem ter sido visto no início depois da passagem anterior: sem
+      partida. B passa às
       12:30 e só esteve no início às 08:00, mais de 3 h antes: sem partida.
     model: int_passagens
     overrides:
@@ -181,6 +183,7 @@ unit_tests:
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 10:50:00 UTC", latitude: -23.6000, longitude: -46.6}
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 11:20:00 UTC", latitude: -23.6010, longitude: -46.6}
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:30:00 UTC", latitude: -23.5500, longitude: -46.6}
           - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 13:00:00 UTC", latitude: -23.5000, longitude: -46.6}
           - {prefixo: "B", shape_id: "S", posicao_em: "2026-12-19 08:00:00 UTC", latitude: -23.6000, longitude: -46.6}
           - {prefixo: "B", shape_id: "S", posicao_em: "2026-12-19 12:30:00 UTC", latitude: -23.5000, longitude: -46.6}
@@ -225,6 +228,38 @@ unit_tests:
         - {prefixo: "H", passagem_em: "2026-12-19 12:00:00 UTC", partida_em: "2026-12-19 11:00:00 UTC", posicoes_no_raio: 1}
         - {prefixo: "J", passagem_em: "2026-12-19 12:01:00 UTC", partida_em: null, posicoes_no_raio: 1}
 
+  - name: gps_mudo_no_ponto_nao_e_passagem_nova
+    description: >
+      K está no ponto às 12:00 e às 12:00:30, o GPS fica mudo e ele reaparece no mesmo lugar
+      às 12:25: sem nenhuma posição em outro lugar, é a mesma visita, uma passagem só. L sai
+      (às 12:10 está a 2,2 km) e volta às 12:25: duas passagens. M some por 2h30: depois de
+      2 h, mesmo sem ter sido visto em outro lugar, é outra visita.
+    model: int_passagens
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_pontos_controle')
+        rows:
+          - {shape_id: "S", latitude: -23.5, longitude: -46.6}
+      - input: ref('stg_posicoes')
+        rows:
+          - {prefixo: "K", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5004, longitude: -46.6}
+          - {prefixo: "K", shape_id: "S", posicao_em: "2026-12-19 12:00:30 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "K", shape_id: "S", posicao_em: "2026-12-19 12:25:00 UTC", latitude: -23.5002, longitude: -46.6}
+          - {prefixo: "L", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "L", shape_id: "S", posicao_em: "2026-12-19 12:10:00 UTC", latitude: -23.5200, longitude: -46.6}
+          - {prefixo: "L", shape_id: "S", posicao_em: "2026-12-19 12:25:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "M", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "M", shape_id: "S", posicao_em: "2026-12-19 14:30:00 UTC", latitude: -23.5001, longitude: -46.6}
+    expect:
+      rows:
+        - {prefixo: "K", passagem_em: "2026-12-19 12:00:30 UTC", posicoes_no_raio: 3, visita_inicio_em: "2026-12-19 12:00:00 UTC", visita_fim_em: "2026-12-19 12:25:00 UTC"}
+        - {prefixo: "L", passagem_em: "2026-12-19 12:00:00 UTC", posicoes_no_raio: 1, visita_inicio_em: "2026-12-19 12:00:00 UTC", visita_fim_em: "2026-12-19 12:00:00 UTC"}
+        - {prefixo: "L", passagem_em: "2026-12-19 12:25:00 UTC", posicoes_no_raio: 1, visita_inicio_em: "2026-12-19 12:25:00 UTC", visita_fim_em: "2026-12-19 12:25:00 UTC"}
+        - {prefixo: "M", passagem_em: "2026-12-19 12:00:00 UTC", posicoes_no_raio: 1, visita_inicio_em: "2026-12-19 12:00:00 UTC", visita_fim_em: "2026-12-19 12:00:00 UTC"}
+        - {prefixo: "M", passagem_em: "2026-12-19 14:30:00 UTC", posicoes_no_raio: 1, visita_inicio_em: "2026-12-19 14:30:00 UTC", visita_fim_em: "2026-12-19 14:30:00 UTC"}
+
   - name: deslocamento_com_posicao_atrasada
     description: >
       Incremental. A tabela já vai até 13:00 e a janela começa às 11:00 (13:00 - 70 min, no
@@ -261,6 +296,9 @@ unit_tests:
       já estava gravada. C manda a mesma coordenada duas vezes: vale a posição mais antiga.
       D estava parado perto do ponto e a passagem dele já foi gravada às 12:20 (visita até
       12:31); ele chega mais perto às 13:05, mas é a mesma visita: não vira passagem nova.
+      E passou às 12:00 (visita até 12:05) e o GPS ficou mudo até 13:10, no mesmo lugar: a
+      mesma visita. F também passou às 12:00, mas foi visto a 2,2 km às 12:20 antes de voltar
+      às 13:10: passagem nova.
     model: int_passagens
     overrides:
       macros:
@@ -278,7 +316,9 @@ unit_tests:
           from (
               values
                   ('Z', 'S', '2026-12-19 15:00:00 UTC', '2026-12-19 15:00:00 UTC'),
-                  ('D', 'S', '2026-12-19 12:20:00 UTC', '2026-12-19 12:31:00 UTC')
+                  ('D', 'S', '2026-12-19 12:20:00 UTC', '2026-12-19 12:31:00 UTC'),
+                  ('E', 'S', '2026-12-19 12:00:00 UTC', '2026-12-19 12:05:00 UTC'),
+                  ('F', 'S', '2026-12-19 12:00:00 UTC', '2026-12-19 12:05:00 UTC')
           ) as t (prefixo, shape_id, passagem_em, visita_fim_em)
       - input: ref('int_pontos_controle')
         rows:
@@ -293,7 +333,13 @@ unit_tests:
           - {prefixo: "D", shape_id: "S", posicao_em: "2026-12-19 12:31:00 UTC", latitude: -23.5010, longitude: -46.6}
           - {prefixo: "D", shape_id: "S", posicao_em: "2026-12-19 12:50:00 UTC", latitude: -23.5010, longitude: -46.6}
           - {prefixo: "D", shape_id: "S", posicao_em: "2026-12-19 13:05:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "E", shape_id: "S", posicao_em: "2026-12-19 12:05:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "E", shape_id: "S", posicao_em: "2026-12-19 13:10:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "F", shape_id: "S", posicao_em: "2026-12-19 12:05:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "F", shape_id: "S", posicao_em: "2026-12-19 12:20:00 UTC", latitude: -23.5200, longitude: -46.6}
+          - {prefixo: "F", shape_id: "S", posicao_em: "2026-12-19 13:10:00 UTC", latitude: -23.5001, longitude: -46.6}
     expect:
       rows:
         - {prefixo: "A", passagem_em: "2026-12-19 13:01:00 UTC", posicoes_no_raio: 2}
         - {prefixo: "C", passagem_em: "2026-12-19 13:10:00 UTC", posicoes_no_raio: 2}
+        - {prefixo: "F", passagem_em: "2026-12-19 13:10:00 UTC", posicoes_no_raio: 1}
