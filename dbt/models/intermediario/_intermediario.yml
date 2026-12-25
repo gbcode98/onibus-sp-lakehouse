@@ -190,6 +190,41 @@ unit_tests:
         - {prefixo: "A", passagem_em: "2026-12-19 13:00:00 UTC", partida_em: null}
         - {prefixo: "B", passagem_em: "2026-12-19 12:30:00 UTC", partida_em: null}
 
+  - name: salto_de_gps_nao_e_passagem_nem_partida
+    description: >
+      G está 5,5 km ao sul do ponto e, por uma posição (12:00:30), a API o põe em cima do
+      ponto: chegar e sair dali em 30 s é 660 km/h, salto de GPS, não passagem. H sai do
+      início do traçado às 11:00 e, às 11:40:30, a API o põe de volta lá por uma posição: a
+      partida continua às 11:00. J divide o prefixo com um ônibus de outra linha, a 7 km, e a
+      API alterna os dois: na linha de J, a posição em cima do ponto não é salto.
+    model: int_passagens
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_pontos_controle')
+        rows:
+          - {shape_id: "S", latitude: -23.5, longitude: -46.6, latitude_inicio: -23.6, longitude_inicio: -46.6}
+      - input: ref('stg_posicoes')
+        rows:
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5500, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 12:00:30 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 12:01:00 UTC", latitude: -23.5497, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 11:00:00 UTC", latitude: -23.6000, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 11:40:00 UTC", latitude: -23.5500, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 11:40:30 UTC", latitude: -23.6000, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 11:41:00 UTC", latitude: -23.5497, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "J", letreiro: "L1", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5040, longitude: -46.6}
+          - {prefixo: "J", letreiro: "L2", shape_id: "T", posicao_em: "2026-12-19 12:00:30 UTC", latitude: -23.5600, longitude: -46.6}
+          - {prefixo: "J", letreiro: "L1", shape_id: "S", posicao_em: "2026-12-19 12:01:00 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "J", letreiro: "L2", shape_id: "T", posicao_em: "2026-12-19 12:01:30 UTC", latitude: -23.5600, longitude: -46.6}
+          - {prefixo: "J", letreiro: "L1", shape_id: "S", posicao_em: "2026-12-19 12:02:00 UTC", latitude: -23.4960, longitude: -46.6}
+    expect:
+      rows:
+        - {prefixo: "H", passagem_em: "2026-12-19 12:00:00 UTC", partida_em: "2026-12-19 11:00:00 UTC", posicoes_no_raio: 1}
+        - {prefixo: "J", passagem_em: "2026-12-19 12:01:00 UTC", partida_em: null, posicoes_no_raio: 1}
+
   - name: deslocamento_com_posicao_atrasada
     description: >
       Incremental. A tabela já vai até 13:00 e a janela começa às 11:00 (13:00 - 70 min, no

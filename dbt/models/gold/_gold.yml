@@ -91,6 +91,32 @@ unit_tests:
           comboios: 1
           buracos: 0
 
+  - name: headway_da_linha_circular_numa_linha_so
+    description: >
+      Linha circular: o GTFS tem uma viagem só, e a API chama a segunda metade da volta de
+      sentido 2. O ponto de controle fica no meio, onde a API troca de sentido, e a posição
+      mais perto dele cai ora num sentido, ora no outro. As três passagens são da mesma
+      viagem: uma linha só, no sentido do GTFS, com os dois intervalos.
+    model: headway_linha_hora
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_passagens')
+        rows:
+          - {letreiro: "3725-10", sentido: 1, trip_id: "3725-10-0", shape_id: "C", passagem_em: "2026-12-19 12:00:00 UTC"}
+          - {letreiro: "3725-10", sentido: 2, trip_id: "3725-10-0", shape_id: "C", passagem_em: "2026-12-19 12:12:00 UTC"}
+          - {letreiro: "3725-10", sentido: 1, trip_id: "3725-10-0", shape_id: "C", passagem_em: "2026-12-19 12:24:00 UTC"}
+      - input: ref('stg_frequencias')
+        rows:
+          - {trip_id: "3725-10-0", hora: 9, intervalo_s: 720}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "3725-10-0", sentido: 1, nome_linha: "Vl. Dalila - Metrô Carrão"}
+    expect:
+      rows:
+        - {letreiro: "3725-10", sentido: 1, hora: 9, intervalos: 2, headway_medio_min: 12.0, headway_planejado_min: 12.0, comboios: 0, buracos: 0}
+
   - name: headway_planejado_pela_hora_de_partida
     description: >
       O plano é de 10 min até as 9h e de 20 min a partir das 9h (horário de SP). As
