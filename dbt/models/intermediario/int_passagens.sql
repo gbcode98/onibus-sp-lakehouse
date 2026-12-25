@@ -9,6 +9,11 @@
 -- A partida é a última vez que o ônibus esteve no início do traçado antes da passagem (até
 -- 3 h antes). O GTFS planeja a frequência pela hora de partida, e é ela que a gold usa.
 --
+-- Salto de GPS: de vez em quando a API põe o ônibus, por uma posição só, num terminal da
+-- linha (o início do traçado ou, na circular, o meio da volta, onde ela troca de sentido), a
+-- quilômetros de onde ele está. Chegar ali e sair dali exigiria mais que a velocidade máxima:
+-- essa posição não conta nem como passagem nem como partida.
+--
 -- Incremental: recalcula as passagens da janela de reprocessamento. As posições começam
 -- 30 min antes da janela, para a visita em andamento no início dela ficar inteira. Uma
 -- visita que continua uma já gravada antes da janela (ônibus parado perto do ponto por mais
@@ -41,6 +46,47 @@ with pontos as (
     from {{ ref('int_pontos_controle') }}
 ),
 
+-- Velocidade para chegar a cada posição e para sair dela, pelas posições vizinhas do ônibus
+-- na mesma linha. As duas acima da máxima: salto de GPS. Na mesma linha porque a API às vezes
+-- mostra dois ônibus de mesmo prefixo, em linhas diferentes, um em cada consulta.
+vizinhas as (
+    select
+        prefixo,
+        letreiro,
+        sentido,
+        trip_id,
+        shape_id,
+        posicao_em,
+        latitude,
+        longitude,
+        great_circle_distance(
+            lag(latitude) over w, lag(longitude) over w, latitude, longitude
+        ) * 1e3 * 3600
+            / nullif(date_diff('millisecond', lag(posicao_em) over w, posicao_em), 0)
+            as chegada_kmh,
+        great_circle_distance(
+            latitude, longitude, lead(latitude) over w, lead(longitude) over w
+        ) * 1e3 * 3600
+            / nullif(date_diff('millisecond', posicao_em, lead(posicao_em) over w), 0)
+            as saida_kmh
+    from {{ ref('stg_posicoes') }}
+    {% if is_incremental() %}
+    -- O início do traçado é procurado até 210 min antes da janela.
+    where posicao_em >= {{ inicio_da_janela('passagem_em', this) }} - interval '210' minute
+    {% endif %}
+    window w as (partition by prefixo, letreiro order by posicao_em)
+),
+
+posicoes as (
+    select prefixo, letreiro, sentido, trip_id, shape_id, posicao_em, latitude, longitude
+    from vizinhas
+    where not coalesce(
+        chegada_kmh > {{ var('velocidade_maxima_kmh') }}
+        and saida_kmh > {{ var('velocidade_maxima_kmh') }},
+        false
+    )
+),
+
 -- Posições perto do ponto de controle, em metros a partir dele (x para leste, y para o
 -- norte). A 1 km do ponto, tratar a superfície como plana erra menos de 1 m.
 perto as (
@@ -53,7 +99,7 @@ perto as (
         p.posicao_em,
         (p.longitude - c.longitude) * c.metros_por_grau_lon as x,
         (p.latitude - c.latitude) * 110574 as y
-    from {{ ref('stg_posicoes') }} as p
+    from posicoes as p
     inner join pontos as c
         on p.shape_id = c.shape_id
     -- Pré-filtro barato antes da conta: 0,01° ≈ 1,1 km, folga para o trecho que cruza o
@@ -182,7 +228,7 @@ passagens as (
 -- Posições no início do traçado: a última antes da passagem é a saída do ônibus de lá.
 inicio as (
     select p.prefixo, p.shape_id, p.posicao_em
-    from {{ ref('stg_posicoes') }} as p
+    from posicoes as p
     inner join pontos as c
         on p.shape_id = c.shape_id
     where abs(p.latitude - c.latitude_inicio) < 0.005

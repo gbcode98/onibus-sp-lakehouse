@@ -21,7 +21,7 @@ import logging
 from pathlib import Path
 
 from pyspark.errors import AnalysisException
-from pyspark.sql import Column, DataFrame, SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
@@ -207,19 +207,28 @@ def classificar(df: DataFrame) -> DataFrame:
 
 
 def enriquecer(validas: DataFrame, linhas: DataFrame) -> DataFrame:
-    """Junta nome da linha, modo, viagem e trajeto do GTFS pelo letreiro + sentido."""
+    """Junta nome da linha, modo, viagem e trajeto do GTFS pelo letreiro + sentido.
+
+    Linha circular: o GTFS tem uma viagem só, cujo traçado dá a volta inteira, mas a API
+    divide a volta em ida (sentido 1, primeira metade) e volta (sentido 2, segunda). Os dois
+    sentidos da API ligam à viagem única; sem isso, a segunda metade da volta ficaria sem
+    traçado, e o ônibus sumiria bem perto do ponto de controle, no meio do traçado.
+    """
     gtfs = linhas.select(
         F.col("letreiro").alias("_letreiro"),
         F.col("sentido").alias("_sentido"),
+        F.count("*").over(Window.partitionBy("letreiro")).alias("_viagens"),
         F.col("nome").alias("nome_linha"),
         "modo",
         "trip_id",
         "shape_id",
     )
-    condicao = (validas["letreiro"] == gtfs["_letreiro"]) & (validas["sentido"] == gtfs["_sentido"])
+    condicao = (validas["letreiro"] == gtfs["_letreiro"]) & (
+        (validas["sentido"] == gtfs["_sentido"]) | (gtfs["_viagens"] == 1)
+    )
     return (
         validas.join(F.broadcast(gtfs), condicao, "left")
-        .drop("_letreiro", "_sentido")
+        .drop("_letreiro", "_sentido", "_viagens")
         .withColumn("linha_no_gtfs", F.col("trip_id").isNotNull())
     )
 

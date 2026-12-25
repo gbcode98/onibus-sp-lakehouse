@@ -3,6 +3,8 @@
 -- que o dobro (passageiro esperando demais).
 -- O planejado é o da hora em que o ônibus partiu do início do traçado, porque é assim que o
 -- GTFS define a frequência. Sem a partida observada, vale a hora da passagem.
+-- O sentido é o da viagem no GTFS, não o da API: numa linha circular a API troca de
+-- sentido no meio da volta, perto do ponto de controle, mas é uma viagem só.
 -- Incremental: só as horas da janela de reprocessamento são recalculadas. As passagens
 -- começam 2 h antes da janela, para a primeira passagem dela ter a anterior.
 {{
@@ -62,7 +64,7 @@ intervalos as (
 
 select
     i.letreiro,
-    i.sentido,
+    coalesce(l.sentido, i.sentido) as sentido,
     l.nome_linha,
     i.data,
     i.hora,
@@ -79,4 +81,4 @@ select
 from intervalos as i
 left join {{ ref('stg_linhas') }} as l
     on i.trip_id = l.trip_id
-group by i.letreiro, i.sentido, l.nome_linha, i.data, i.hora, i.inicio_hora
+group by i.letreiro, coalesce(l.sentido, i.sentido), l.nome_linha, i.data, i.hora, i.inicio_hora

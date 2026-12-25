@@ -86,7 +86,12 @@ def _evento(**campos) -> bytes:
 
 def _linhas(spark: SparkSession) -> DataFrame:
     return spark.createDataFrame(
-        [("8000-10", 1, "8000-10-0", "Term. Lapa - Pça. Ramos De Azevedo", "onibus", "70236")],
+        [
+            ("8000-10", 1, "8000-10-0", "Term. Lapa - Pça. Ramos De Azevedo", "onibus", "70236"),
+            ("8000-10", 2, "8000-10-1", "Term. Lapa - Pça. Ramos De Azevedo", "onibus", "70237"),
+            # Circular: uma viagem só no GTFS, com o traçado da volta inteira.
+            ("3725-10", 1, "3725-10-0", "Vl. Dalila - Metrô Carrão", "onibus", "70077"),
+        ],
         silver.ESQUEMA_LINHAS,
     )
 
@@ -142,20 +147,28 @@ def test_json_invalido_e_classificado(spark):
 
 
 def test_enriquecer_com_o_gtfs(spark):
-    eventos = [_evento(), _evento(prefixo="2", sentido=2), _evento(prefixo="3", letreiro="XXXX")]
+    eventos = [
+        _evento(),
+        _evento(prefixo="2", sentido=2),
+        _evento(prefixo="3", letreiro="XXXX"),
+        _evento(prefixo="4", letreiro="3725-10", sentido=1),
+        _evento(prefixo="5", letreiro="3725-10", sentido=2),
+    ]
     df = silver.classificar(silver.interpretar(_kafka(spark, eventos)))
-    linhas = {
-        linha.prefixo: linha
-        for linha in silver.para_silver(silver.enriquecer(df, _linhas(spark)), lote=7).collect()
-    }
+    resultado = silver.para_silver(silver.enriquecer(df, _linhas(spark)), lote=7).collect()
+    assert len(resultado) == 5  # a junção não duplica nenhuma posição
+    linhas = {linha.prefixo: linha for linha in resultado}
 
     assert linhas["90101"].nome_linha == "Term. Lapa - Pça. Ramos De Azevedo"
     assert (linhas["90101"].trip_id, linhas["90101"].shape_id) == ("8000-10-0", "70236")
     assert linhas["90101"].linha_no_gtfs is True
     assert linhas["90101"].defasagem_s == 20.0
     assert linhas["90101"].lote == 7
-    assert linhas["2"].linha_no_gtfs is False  # sentido 2 não está no recorte do GTFS
+    assert (linhas["2"].trip_id, linhas["2"].shape_id) == ("8000-10-1", "70237")
     assert linhas["3"].linha_no_gtfs is False
+    # Linha circular: a API divide a volta em dois sentidos, e os dois são a viagem única.
+    circular = [(linhas[p].sentido, linhas[p].trip_id, linhas[p].shape_id) for p in "45"]
+    assert circular == [(1, "3725-10-0", "70077"), (2, "3725-10-0", "70077")]
 
 
 def test_gravacao_de_exemplo_inteira(spark, kafka, tmp_path):
@@ -171,5 +184,6 @@ def test_gravacao_de_exemplo_inteira(spark, kafka, tmp_path):
 
     validas = df.filter("motivo IS NULL")
     enriquecidas = silver.enriquecer(validas, _linhas(spark)).filter("linha_no_gtfs").count()
-    # 8000-10 sentido 1: dois ônibus em todas as 6 capturas + um que só transmite em 3.
-    assert enriquecidas == 15
+    # 8000-10 sentido 1: dois ônibus em todas as 6 capturas + um que só transmite em 3;
+    # sentido 2: dois ônibus nas 6 capturas.
+    assert enriquecidas == 15 + 12
