@@ -46,7 +46,8 @@ atualizar_gold = dg.define_asset_job(
     selection=dg.AssetSelection.assets(modelos_dbt)
     | dg.AssetSelection.checks(*verificacoes_atualizacao),
     description="dbt build das camadas staging, intermediário e gold, mais as verificações.",
-    tags=TAG_ESCRITA,
+    # Roda a cada 15 min e leva poucos minutos: presa por mais de 30 min, é execução órfã.
+    tags={**TAG_ESCRITA, "dagster/max_runtime": str(30 * 60)},
 )
 
 EM_ANDAMENTO = [

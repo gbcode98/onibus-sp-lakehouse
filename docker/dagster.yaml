@@ -24,5 +24,15 @@ run_coordinator:
         value: trino
         limit: 1
 
+# Uma execução cujo processo morre no meio (o Docker parou, a máquina reiniciou) ficaria
+# "rodando" para sempre: a agenda da gold pularia todas as vezes seguintes e a fila de
+# escrita no Trino não andaria. Passado o tempo máximo (2 h, ou o da tag dagster/max_runtime
+# do job), o daemon a marca como falha, o alerta sai e a fila volta a andar.
+run_monitoring:
+  enabled: true
+  start_timeout_seconds: 300
+  max_runtime_seconds: 7200
+  poll_interval_seconds: 60
+
 telemetry:
   enabled: false
