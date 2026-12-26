@@ -417,7 +417,7 @@ O CI também baixa o GTFS real e simula 10 minutos do pico da tarde ([`scripts/c
 No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação de exemplo. As agendas ficam desligadas e tudo passa pelo daemon do Dagster, como em produção:
 
 1. O sensor é ligado e dispara a carga do GTFS.
-2. A gold entra na fila.
+2. A gold entra na fila. Depois, os testes unitários do dbt rodam de novo pelo dbt avulso, para o nome e o resultado de cada um aparecerem no log (no job do Dagster, a saída do dbt fica no Dagster).
 3. Uma segunda gold (pelo caminho incremental) e a manutenção entram juntas na fila.
 4. Um job é forçado a falhar, e o alerta tem de chegar a um webhook de teste.
 5. A entrada de dados para, a gold é atualizada mais uma vez e cada tabela incremental é comparada, linha a linha, com uma reconstrução do zero (`dbt build --full-refresh`, em [`scripts/conferir_incremental.sh`](scripts/conferir_incremental.sh)).
