@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## Não lançado
+
+Só testes e CI: o projeto em si não muda.
+
+- **Testes unitários do dbt um a um no log do CI.** O job do Dagster já rodava todos dentro do `dbt build`, mas a saída do dbt ficava no Dagster e só aparecia no log do CI quando algo falhava. Uma etapa nova roda os testes pelo dbt avulso, logo depois da gold.
+- **Testes que dependiam da hora.** O teste do produtor sem token simulava com o relógio de verdade, e o GTFS do teste só tem viagens das 4h às 26h: de madrugada em São Paulo a frota ficava vazia e o teste falhava. Agora a simulação roda ao meio-dia. O teste do sensor do GTFS aceita a hora de antes ou de depois da chamada, caso a hora vire no meio.
+
 ## 1.0.1 (2026-12-26)
 
 Correções de uma revisão final do projeto inteiro. Nenhuma é de segurança: são casos de borda que o CI não exercitava.
