@@ -76,8 +76,15 @@ select
     round(avg(i.headway_planejado_s) / 60e0, 1) as headway_planejado_min,
     -- Regularidade: desvio padrão / média. 0 = ônibus perfeitamente espaçados.
     round(stddev_samp(i.headway_s) / nullif(avg(i.headway_s), 0), 2) as coeficiente_variacao,
-    count_if(i.headway_s < 0.25 * i.headway_planejado_s) as comboios,
-    count_if(i.headway_s > 2 * i.headway_planejado_s) as buracos
+    -- Sem planejado na hora, comboio e buraco ficam sem dado, e não zero (linha "regular").
+    case
+        when count(i.headway_planejado_s) > 0
+            then count_if(i.headway_s < 0.25 * i.headway_planejado_s)
+    end as comboios,
+    case
+        when count(i.headway_planejado_s) > 0
+            then count_if(i.headway_s > 2 * i.headway_planejado_s)
+    end as buracos
 from intervalos as i
 left join {{ ref('stg_linhas') }} as l
     on i.trip_id = l.trip_id

@@ -25,7 +25,9 @@ RUN pip install --no-deps ".[dagster]"
 COPY dbt ./dbt
 COPY docker/dagster.yaml ${DAGSTER_HOME}/dagster.yaml
 # O manifest sai no build: o Dagster lê o grafo do dbt sem rodar `dbt parse` a cada subida.
+# storage/ existe na imagem para o volume nascer com o dono certo.
 RUN cd dbt && dbt parse \
+    && mkdir -p ${DAGSTER_HOME}/storage \
     && chown -R dagster:dagster /app/dbt ${DAGSTER_HOME}
 
 USER dagster

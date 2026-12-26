@@ -3,12 +3,15 @@
 --   ônibus (headway) é medido;
 -- * o início, de onde o ônibus parte. É a saída dele dali que diz a hora de partida.
 -- Incremental por shape_id: um trajeto que sai do GTFS continua aqui, e as posições
--- antigas dele (ainda na janela de reprocessamento das passagens) não perdem o ponto.
+-- antigas dele (ainda na janela de reprocessamento das passagens) não perdem o ponto. Um
+-- `dbt build --full-refresh` também não recria a tabela: refeita só com o GTFS atual, ela
+-- perderia os pontos dos trajetos antigos, e com eles as passagens que ainda estão na silver.
 {{
     config(
         materialized='incremental',
         incremental_strategy='merge',
         unique_key='shape_id',
+        full_refresh=false,
         on_schema_change='append_new_columns',
     )
 }}

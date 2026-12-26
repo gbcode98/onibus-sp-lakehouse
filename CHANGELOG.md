@@ -1,5 +1,44 @@
 # Histórico de versões
 
+## 1.0.1 (2026-12-26)
+
+Correções de uma revisão final do projeto inteiro. Nenhuma é de segurança: são casos de borda que o CI não exercitava.
+
+### Orquestração
+
+- **Execução órfã não trava mais a gold.** Se o Docker parasse no meio de uma atualização, a execução ficava "rodando" para sempre: a agenda pulava todas as vezes seguintes e a manutenção esperava na fila, sem alerta. Agora o monitoramento de execuções do Dagster a marca como falha depois do tempo máximo (30 min para a gold, 2 h para os outros jobs), e o alerta sai.
+- A URL do webhook de alertas, que é um segredo, não vai mais para o log quando o webhook dá erro.
+- A saída das execuções (stdout/stderr do dbt) aparece na UI do Dagster: o webserver e o daemon dividem o mesmo volume.
+- O README diz como rodar a gold na hora respeitando uma escrita por vez: o botão *Materialize* de um ativo não passa pelo limite.
+
+### Passagens e intervalo entre ônibus
+
+- **Passagem duplicada no incremental.** Um ônibus parado no ponto de controle por mais de umas 4 h ganhava uma segunda passagem. Agora as posições dele desde a passagem gravada mostram se ele saiu do raio.
+- **Partida no incremental.** A passagem anterior do ônibus, já gravada antes da janela, limita a partida como na reconstrução do zero.
+- Sem intervalo planejado na hora, comboio e buraco ficam sem dado, e não zero.
+- Na linha circular, o mínimo de 500 m andando na hora é contado em cada sentido da API.
+- Um `dbt build --full-refresh` não recria mais os pontos de controle, que guardam os trajetos que saíram do GTFS.
+
+### Ingestão
+
+- **Posição repetida.** O produtor compara a posição por prefixo e linha: dois ônibus de mesmo prefixo alternando na API não repetem mais a posição parada de um deles. A staging do dbt também descarta a posição repetida que passa da marca d'água da silver, por exemplo com o produtor reiniciado.
+- Com o Redpanda fora do ar, a mensagem espera na fila até 1 h, e não 5 min.
+- A posição sem horário é publicada e vai para a quarentena com o motivo, em vez de sumir.
+- Erro do servidor no login da API é falha passageira: o produtor tenta de novo no intervalo normal, sem a espera longa do token recusado.
+- `onibus resumo` chama de `linhas_e_sentidos` o que conta: o código da linha é por sentido.
+
+### Perguntas em linguagem natural e painel
+
+- Duas colunas de mesmo nome no resultado (`SELECT v.letreiro, h.letreiro`) não derrubam mais a resposta.
+- O resultado cortado no limite de 200 linhas é avisado na tela e na frase da resposta.
+- Horários com fuso (`inicio_hora`, em UTC) aparecem no horário de São Paulo.
+- O ônibus sem letreiro ("?") não entra mais no filtro de linhas.
+
+### Instalação
+
+- `dados/gravacoes/` vem no repositório: no Linux, o Docker não a cria mais como root.
+- O `.env.example` avisa que a senha do Postgres do Dagster só vale na primeira subida.
+
 ## 1.0.0 (2026-12-25)
 
 Primeira versão completa: as seis etapas do projeto estão prontas e testadas, com dados reais da API Olho Vivo e sem token, com ônibus simulados.
@@ -41,7 +80,7 @@ Primeira versão completa: as seis etapas do projeto estão prontas e testadas, 
 
 ### Testes
 
-Cada PR passou pelo CI com a stack inteira: Docker, Redpanda, Spark, Iceberg, Trino, dbt, Dagster, Streamlit e Ollama. O CI roda:
+Cada PR passou pelo CI com a stack inteira daquele momento. Na 1.0, ela tem Docker, Redpanda, Spark, Iceberg, Trino, dbt, Dagster, Streamlit e Ollama, e o CI roda:
 
 - os testes do pytest;
 - os testes unitários e de dados do dbt;

@@ -21,7 +21,8 @@ class ErroAutenticacao(RuntimeError):
 
 
 class RespostaSemPosicoes(RuntimeError):
-    """A API respondeu 200, mas sem o objeto de posições (às vezes vem ``null``)."""
+    """Falha passageira: a API respondeu sem o objeto de posições (às vezes vem ``null``)
+    ou deu erro no login."""
 
 
 class ClienteOlhoVivo:
@@ -50,11 +51,9 @@ class ClienteOlhoVivo:
     def autenticar(self) -> None:
         resposta = self._http.post("/Login/Autenticar", params={"token": self._token})
         if resposta.is_error:
-            # Sem raise_for_status: a mensagem dele traz a URL, e a URL traz o token.
-            raise ErroAutenticacao(
-                f"A API Olho Vivo respondeu {resposta.status_code} ao login. "
-                "Tento de novo em instantes."
-            )
+            # Sem raise_for_status: a mensagem dele traz a URL, e a URL traz o token. Erro do
+            # servidor é passageiro, e não token recusado: nova tentativa no intervalo normal.
+            raise RespostaSemPosicoes(f"A API Olho Vivo respondeu {resposta.status_code} ao login.")
         if resposta.json() is not True:
             raise ErroAutenticacao(
                 "A API Olho Vivo recusou o token (SPTRANS_TOKEN). Confira o aplicativo em "

@@ -33,8 +33,13 @@ def notificar(titulo: str, detalhes: list[str], log: Any) -> str:
         try:
             enviar(url, mensagem)
         except httpx.HTTPError as erro:
-            # Webhook errado não pode travar o sensor reenviando o mesmo evento.
-            log.error(f"{PREFIXO} não consegui enviar o alerta ao webhook: {erro}")
+            # Webhook errado não pode travar o sensor reenviando o mesmo evento. Sem o texto
+            # do erro: o do httpx traz a URL, e a URL do webhook é um segredo.
+            if isinstance(erro, httpx.HTTPStatusError):
+                motivo = f"HTTP {erro.response.status_code}"
+            else:
+                motivo = type(erro).__name__
+            log.error(f"{PREFIXO} não consegui enviar o alerta ao webhook ({motivo})")
     return mensagem
 
 

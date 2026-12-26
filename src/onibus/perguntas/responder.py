@@ -16,6 +16,7 @@ import os
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -26,7 +27,12 @@ from onibus.perguntas.modelo import (
     URL_PADRAO,
     ClienteOllama,
 )
-from onibus.perguntas.validacao import CATALOGO_TRINO, SqlRecusado, validar
+from onibus.perguntas.validacao import (
+    CATALOGO_TRINO,
+    LIMITE_DE_LINHAS,
+    SqlRecusado,
+    validar,
+)
 
 TAMANHO_MAXIMO_DA_PERGUNTA = 300
 TENTATIVAS = 2
@@ -38,6 +44,7 @@ PROPRIEDADES_DA_SESSAO = {
     "query_max_scan_physical_bytes": "1GB",
 }
 SEM_RESPOSTA = "Não dá para responder essa pergunta com os dados da gold."
+FUSO = ZoneInfo("America/Sao_Paulo")
 
 FORMATO_SQL = {
     "type": "object",
@@ -174,6 +181,8 @@ class Resposta:
     resposta: str | None = None
     tentativas: int = 1
     erro: str | None = None
+    # O resultado tinha mais linhas que o limite e foi cortado nele.
+    cortada: bool = False
 
     @property
     def respondida(self) -> bool:
@@ -230,15 +239,19 @@ def perguntar(
                 pergunta, explicacao, resposta=explicacao or SEM_RESPOSTA, tentativas=tentativa
             )
         try:
-            sql = validar(sql_do_modelo)
+            # Uma linha além do limite: se ela vier, o resultado foi cortado, e a tela e a
+            # frase precisam dizer isso (senão, "200 linhas" parece o total).
+            sql = validar(sql_do_modelo, limite=LIMITE_DE_LINHAS + 1)
             dados = conexao.consultar(sql)
         except SqlRecusado as recusa:
             erro = f"a trava recusou o SQL: {recusa}"
         except ConsultaInvalida as falha:
             erro = f"o Trino deu erro: {_resumir_erro(str(falha))}"
         else:
-            resposta = _resumir(modelo, pergunta, explicacao, dados) if resumir else None
-            return Resposta(pergunta, explicacao, sql, dados, resposta, tentativa)
+            cortada = len(dados) > LIMITE_DE_LINHAS
+            dados = _arrumar(dados.head(LIMITE_DE_LINHAS))
+            resposta = _resumir(modelo, pergunta, explicacao, dados, cortada) if resumir else None
+            return Resposta(pergunta, explicacao, sql, dados, resposta, tentativa, cortada=cortada)
         mensagens += [
             {"role": "assistant", "content": json.dumps(saida, ensure_ascii=False)},
             {
@@ -249,7 +262,34 @@ def perguntar(
     return Resposta(pergunta, explicacao, sql_do_modelo, tentativas=tentativas, erro=erro)
 
 
-def _resumir(modelo: Modelo, pergunta: str, explicacao: str, dados: pd.DataFrame) -> str | None:
+def _arrumar(dados: pd.DataFrame) -> pd.DataFrame:
+    """Nomes de coluna únicos e horários no fuso de São Paulo.
+
+    O Trino aceita duas colunas com o mesmo nome (``SELECT v.letreiro, h.letreiro``), mas o
+    pandas e a tabela do Streamlit não. E ``inicio_hora`` vem em UTC: mostrada ao lado da
+    ``hora`` local, a frase poderia trazer 18:00 como horário de São Paulo.
+    """
+    dados = dados.copy()
+    vistos: dict[str, int] = {}
+    nomes = []
+    for nome in map(str, dados.columns):
+        vistos[nome] = vistos.get(nome, 0) + 1
+        nomes.append(nome if vistos[nome] == 1 else f"{nome}_{vistos[nome]}")
+    dados.columns = nomes
+    for nome in nomes:
+        valores = dados[nome]
+        if isinstance(valores.dtype, pd.DatetimeTZDtype):
+            dados[nome] = valores.dt.tz_convert(FUSO)
+        elif valores.dtype == object:
+            dados[nome] = valores.map(
+                lambda v: v.astimezone(FUSO) if isinstance(v, datetime) and v.tzinfo else v
+            )
+    return dados
+
+
+def _resumir(
+    modelo: Modelo, pergunta: str, explicacao: str, dados: pd.DataFrame, cortada: bool = False
+) -> str | None:
     """A resposta em uma ou duas frases; se o modelo falhar aqui, fica só a tabela."""
     if dados.empty:
         # Sem linhas não há o que resumir (e o modelo não precisa adivinhar).
@@ -267,7 +307,7 @@ def _resumir(modelo: Modelo, pergunta: str, explicacao: str, dados: pd.DataFrame
         {
             "role": "user",
             "content": f"Pergunta: {pergunta}\nO que a consulta calcula: {explicacao}\n"
-            f"Resultado ({len(dados)} linhas):\n{tabela}",
+            f"Resultado ({_quantas_linhas(len(dados), cortada)}):\n{tabela}",
         },
     ]
     try:
@@ -275,6 +315,12 @@ def _resumir(modelo: Modelo, pergunta: str, explicacao: str, dados: pd.DataFrame
     except Exception:  # o resultado já está na mão: a frase é um extra
         return None
     return texto or None
+
+
+def _quantas_linhas(linhas: int, cortada: bool) -> str:
+    if cortada:
+        return f"as primeiras {linhas} linhas; a consulta tem mais, não é o total"
+    return f"{linhas} linhas"
 
 
 def _datas_e_horas_por_extenso(dados: pd.DataFrame) -> pd.DataFrame:

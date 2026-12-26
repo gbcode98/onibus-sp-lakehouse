@@ -52,3 +52,22 @@ models:
       - name: hora
         data_tests:
           - not_null
+
+unit_tests:
+  - name: posicao_repetida_fica_uma_so
+    description: >
+      A posição das 12:00 de A chegou de novo 20 min depois (passada a marca d'água da silver,
+      com o produtor reiniciado): fica uma só, a da primeira captura. A de B não se repete.
+    model: stg_posicoes
+    given:
+      - input: source('silver', 'posicoes')
+        rows:
+          - {prefixo: "A", posicao_em: "2026-12-19 12:00:00 UTC", capturado_em: "2026-12-19 12:00:20 UTC"}
+          - {prefixo: "A", posicao_em: "2026-12-19 12:00:00 UTC", capturado_em: "2026-12-19 12:20:10 UTC"}
+          - {prefixo: "A", posicao_em: "2026-12-19 12:00:30 UTC", capturado_em: "2026-12-19 12:00:50 UTC"}
+          - {prefixo: "B", posicao_em: "2026-12-19 12:00:00 UTC", capturado_em: "2026-12-19 12:00:20 UTC"}
+    expect:
+      rows:
+        - {prefixo: "A", posicao_em: "2026-12-19 12:00:00 UTC", capturado_em: "2026-12-19 12:00:20 UTC"}
+        - {prefixo: "A", posicao_em: "2026-12-19 12:00:30 UTC", capturado_em: "2026-12-19 12:00:50 UTC"}
+        - {prefixo: "B", posicao_em: "2026-12-19 12:00:00 UTC", capturado_em: "2026-12-19 12:00:20 UTC"}

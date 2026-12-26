@@ -11,7 +11,8 @@ dist/
 
 # Segredos e gravações locais da API
 .env
-dados/gravacoes/
+dados/gravacoes/*
+!dados/gravacoes/.gitkeep
 
 # dbt
 dbt/target/

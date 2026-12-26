@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 import pandas as pd
@@ -375,6 +375,46 @@ def test_resumo_mostra_so_as_primeiras_linhas():
     conteudo = modelo.conversas[1][-1]["content"]
     assert "Resultado (50 linhas)" in conteudo
     assert "mais 30 linhas não mostradas" in conteudo
+
+
+def test_colunas_de_mesmo_nome_viram_nomes_unicos():
+    # SELECT v.letreiro, h.letreiro: o Trino aceita, o pandas e a tabela do Streamlit não.
+    dados = pd.DataFrame([["8000-10", "8000-10", 3]], columns=["letreiro", "letreiro", "n"])
+    modelo = ModeloFalso({"explicacao": "x", "sql": SQL_LENTAS}, {"resposta": "ok"})
+    r = perguntar("Linhas lentas com comboio?", modelo, ConexaoFalsa(dados))
+    assert list(r.dados.columns) == ["letreiro", "letreiro_2", "n"]
+    assert r.resposta == "ok"
+    assert "letreiro,letreiro_2,n" not in modelo.conversas[1][-1]["content"]  # uma linha só
+    assert "letreiro_2: 8000-10" in modelo.conversas[1][-1]["content"]
+
+
+def test_resultado_cortado_no_limite_e_avisado():
+    sql = "SELECT letreiro FROM velocidade_linha_hora"
+    muitas = pd.DataFrame({"letreiro": [f"L{i}" for i in range(LIMITE_DE_LINHAS + 1)]})
+    modelo = ModeloFalso({"explicacao": "x", "sql": sql}, {"resposta": "ok"})
+    conexao = ConexaoFalsa(muitas)
+    r = perguntar("Velocidade de cada linha?", modelo, conexao)
+    # Pede uma linha a mais para saber se há mais; mostra só o limite.
+    assert conexao.consultas[0].endswith(f"LIMIT {LIMITE_DE_LINHAS + 1}")
+    assert r.cortada and len(r.dados) == LIMITE_DE_LINHAS
+    assert "não é o total" in modelo.conversas[1][-1]["content"]
+
+    exatas = pd.DataFrame({"letreiro": [f"L{i}" for i in range(LIMITE_DE_LINHAS)]})
+    modelo = ModeloFalso({"explicacao": "x", "sql": sql}, {"resposta": "ok"})
+    r = perguntar("Velocidade de cada linha?", modelo, ConexaoFalsa(exatas))
+    assert not r.cortada and len(r.dados) == LIMITE_DE_LINHAS
+    assert f"Resultado ({LIMITE_DE_LINHAS} linhas)" in modelo.conversas[1][-1]["content"]
+
+
+def test_horario_com_fuso_vira_horario_de_sao_paulo():
+    # inicio_hora vem do Trino em UTC: 18:00 UTC são 15:00 em São Paulo, a "hora" ao lado.
+    utc = datetime(2026, 12, 21, 18, 0, tzinfo=UTC)
+    for coluna in (pd.Series([utc]), pd.Series([utc], dtype=object)):
+        dados = pd.DataFrame({"hora": [15], "inicio_hora": coluna})
+        modelo = ModeloFalso({"explicacao": "x", "sql": SQL_LENTAS}, {"resposta": "ok"})
+        r = perguntar("Hora mais lenta?", modelo, ConexaoFalsa(dados))
+        assert "inicio_hora: 21/12/2026 15:00" in modelo.conversas[1][-1]["content"]
+        assert r.dados.loc[0, "inicio_hora"].hour == 15
 
 
 def test_sem_resumo_quando_pedido():

@@ -648,6 +648,10 @@ def perguntas() -> None:
     else:
         if resultado.resposta:
             st.success(_texto(resultado.resposta))
+        if resultado.cortada:
+            st.caption(
+                f"Mostrando as primeiras {len(resultado.dados)} linhas: a consulta tem mais."
+            )
         st.dataframe(resultado.dados, hide_index=True)
     if resultado.sql:
         with st.expander("Como foi calculado"):
@@ -683,8 +687,14 @@ def painel() -> None:
 
     # A escolha atual entra nas opções: uma linha que ficou uns minutos sem ônibus
     # transmitindo não pode sumir do filtro (o Streamlit apagaria a seleção).
+    # "?" é o ônibus sem letreiro: aparece no mapa, mas não é uma linha para filtrar.
     opcoes = sorted(
-        set(onibus["letreiro"]) | set(linhas["letreiro"]) | set(st.session_state.get("linhas", []))
+        (
+            set(onibus["letreiro"])
+            | set(linhas["letreiro"])
+            | set(st.session_state.get("linhas", []))
+        )
+        - {"?"}
     )
     escolhidas = filtro_linhas.multiselect(
         "Linhas", opcoes, placeholder="Todas as linhas", key="linhas"

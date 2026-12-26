@@ -201,14 +201,14 @@ docker compose exec bronze onibus resumo --tabela silver.linhas
          registros: 148906
          snapshots: 26
           veiculos: 11702
-  linhas_de_onibus: 2380
+ linhas_e_sentidos: 2380
   primeira_captura: 2026-12-20T14:00:02.113000+00:00
     ultima_captura: 2026-12-20T14:12:32.540000+00:00
           com_gtfs: 147511
 ```
 *(números ilustrativos)*
 
-Na primeira subida, um sensor do Dagster carrega o GTFS sem esperar a agenda das 4h, e a gold é atualizada a cada 15 minutos. Para rodar um job na hora, use o botão *Materialize* na UI ou o comando abaixo. Os dois passam pela fila, então respeitam o limite de uma escrita por vez:
+Na primeira subida, um sensor do Dagster carrega o GTFS sem esperar a agenda das 4h, e a gold é atualizada a cada 15 minutos. Para rodar um job na hora, abra o job `atualizar_gold` na UI (*Jobs* > *Launchpad*) ou use o comando abaixo. Os dois passam pela fila com a tag do job e respeitam o limite de uma escrita por vez. O botão *Materialize* de um ativo não leva essa tag: ele pode rodar junto com a gold agendada ou com a manutenção e falhar por conflito no Iceberg.
 
 ```bash
 docker compose exec dagster-webserver dagster job launch -m onibus.orquestracao -j atualizar_gold
@@ -253,7 +253,7 @@ O prefixo dos ônibus simulados começa com **S** (os reais só têm números): 
 
 A **gravação de exemplo**, `dados/exemplo/gravacao-sintetica.jsonl` tem 6 capturas no formato exato de `GET /Posicao`. As **linhas e os trajetos são reais**: 8000-10 nos dois sentidos, 875A-10 e 917H-10, tirados do GTFS. Os **11 ônibus, os horários e os códigos internos são inventados**. Cada ônibus anda cerca de 150 m por captura sobre o trajeto oficial. Um ônibus de cada linha com três ou mais veículos só transmite a cada duas capturas, para exercitar a deduplicação, e um deles manda uma vez a coordenada 0,0, uma falha de GPS. Os dois ônibus da 917H-10 passam, um depois do outro, pelo ponto de controle do trajeto, o que alimenta o intervalo entre ônibus da gold. O arquivo é gerado por [`scripts/gerar_gravacao_sintetica.py`](scripts/gerar_gravacao_sintetica.py).
 
-Com `FONTE=gravacao`, o produtor reproduz o arquivo em loop e traz os horários para o presente. É assim que o CI roda, porque o resultado é sempre o mesmo. Se `INTERVALO_SEGUNDOS` for menor que o intervalo da gravação, a reprodução fica acelerada: uma volta só começa onde a anterior terminou, e os horários andam à frente do relógio.
+Com `FONTE=gravacao`, o produtor reproduz o arquivo em loop e traz os horários para o presente. É assim que o CI roda, porque o resultado é sempre o mesmo. Se `INTERVALO_SEGUNDOS` for menor que o intervalo da gravação, a reprodução fica acelerada: uma volta só começa onde a anterior terminou, e os horários andam à frente do relógio. A marca d'água da silver vai junto e fica no checkpoint do Spark. Por isso, depois de uma reprodução acelerada, apague os volumes antes de reiniciar o produtor ou trocar a fonte (ver abaixo): senão, a silver descarta as posições novas, que parecem atrasadas, até o relógio alcançar a marca d'água.
 
 Para ter uma gravação **real** e reproduzi-la depois:
 
@@ -279,7 +279,7 @@ docker compose up -d
 ### Ingestão e bronze
 
 - **Chave da mensagem = prefixo do veículo.** Todas as posições de um ônibus caem na mesma partição e chegam em ordem.
-- **Deduplicação na origem.** A API devolve a *última* posição de cada veículo. Quem não transmitiu desde a consulta anterior volta repetido. O produtor só publica quando o horário da posição (`ta`) muda.
+- **Deduplicação na origem.** A API devolve a *última* posição de cada veículo. Quem não transmitiu desde a consulta anterior volta repetido. O produtor só publica quando o horário da posição (`ta`) muda, comparando por prefixo e linha: a API às vezes mostra dois ônibus de mesmo prefixo, em linhas diferentes, um em cada consulta.
 - **Produtor idempotente** (`enable.idempotence`). Uma nova tentativa de envio não duplica a mensagem no tópico.
 - **Pelo menos uma vez no bronze.** O consumidor só confirma o offset no Kafka *depois* do commit no Iceberg. Cada linha guarda `kafka_particao` e `kafka_offset` para auditoria.
 - **Micro-lotes por tamanho ou tempo** (50 mil mensagens ou 60 segundos), para não criar milhares de arquivos minúsculos.
@@ -317,8 +317,9 @@ docker compose up -d
 - **Testes do dbt como verificações.** Cada teste de dados vira um *asset check* do Dagster, com o resultado no histórico do ativo. Duas verificações a mais, na bronze e na silver, falham se a última gravação tem mais de 10 minutos: é o alarme de que o streaming parou.
 - **Agendas no fuso de São Paulo.** GTFS às 4h, manutenção às 3h30 e gold a cada 15 minutos. Se a atualização anterior da gold ainda está rodando, a agenda pula a vez em vez de acumular execuções na fila. Um **sensor** dispara a carga do GTFS quando `silver.linhas` ainda não existe, para a stack nova não ficar sem GTFS até a madrugada seguinte. Se a carga falhar (o espelho do GTFS fora do ar, por exemplo), ele tenta de novo na hora seguinte, e não dispara outra enquanto uma estiver em andamento.
 - **Uma escrita por vez no Trino.** Os jobs de gold e de manutenção levam a tag `lakehouse/escrita=trino`, limitada a 1 na fila do Dagster (`QueuedRunCoordinator`). Assim a compactação nunca disputa a mesma tabela com uma escrita do dbt.
+- **Execução órfã não trava a fila.** Se o Docker para no meio de uma execução, o processo dela morre sem avisar o Dagster, e ela ficaria "rodando" para sempre: a agenda da gold pularia todas as vezes seguintes, e a manutenção esperaria na fila. Com o monitoramento de execuções ligado, passado o tempo máximo (30 min para a gold, 2 h para os outros jobs), o daemon a marca como falha, o alerta sai e a fila volta a andar.
 - **Manutenção do Iceberg.** O streaming grava um arquivo pequeno por micro-lote, e cada execução incremental do dbt cria arquivos de exclusão. Todo dia, nas tabelas que recebem escrita contínua (bronze, silver, intermediárias e gold), o job roda pelo Trino `optimize` (junta arquivos pequenos e aplica as exclusões) só nas partições dos últimos 3 dias, `expire_snapshots` e `remove_orphan_files` com retenção de 3 dias, mais que o suficiente para o Spark reprocessar um lote. O número de arquivos antes e depois fica nos metadados da execução. O filtro de dias é necessário porque um dia inteiro de uma tabela média continua abaixo dos 128 MB mesmo compactado: sem ele, o `optimize` reescreveria a tabela inteira toda noite.
-- **Alertas.** Um sensor avisa quando qualquer job falha, e outro quando uma verificação não passa (um teste do dbt ou o streaming parado). O alerta vai para o log do daemon e, com `ALERTA_WEBHOOK_URL` no `.env`, para um webhook do Slack ou do Discord. Para não virar ruído, o aviso sai quando algo quebra e de novo quando volta a funcionar, e não a cada execução que repete a mesma falha. Um webhook fora do ar não derruba o sensor. Esses sensores ficam sempre ligados.
+- **Alertas.** Um sensor avisa quando qualquer job falha, e outro quando uma verificação não passa (um teste do dbt ou o streaming parado). O alerta vai para o log do daemon e, com `ALERTA_WEBHOOK_URL` no `.env`, para um webhook do Slack ou do Discord. Para não virar ruído, o aviso de job sai quando ele quebra, e não a cada execução que repete a mesma falha; o de verificação sai quando ela quebra e de novo quando volta a passar. Um webhook fora do ar não derruba o sensor. Esses sensores ficam sempre ligados.
 - **Manifest do dbt no build da imagem.** O `dbt parse` roda no `docker build`. O Dagster lê o grafo do manifest pronto, sem compilar o projeto a cada subida.
 
 ### Painel
@@ -364,7 +365,7 @@ docker compose up -d
 
 ### `silver.posicoes`
 
-Uma linha por veículo e horário de posição, já validada. Partição: dia de `posicao_em`.
+Uma linha por veículo e horário de posição, já validada. A deduplicação vale dentro da marca d'água (10 min de captura); uma posição antiga que o produtor publica de novo depois disso, por exemplo ao ser reiniciado, é descartada na staging do dbt (`stg_posicoes`). Partição: dia de `posicao_em`.
 
 | Coluna | Tipo | Descrição |
 |---|---|---|
@@ -435,7 +436,7 @@ No CI, um job sobe a stack inteira com `docker compose` e reproduz a gravação 
 - nenhum alerta é enviado enquanto tudo dá certo, e o job com falha gera o alerta no webhook;
 - as tabelas incrementais (intermediárias e gold, inclusive o intervalo entre ônibus) ficam idênticas à reconstrução do zero;
 - todos os daemons do Dagster estão saudáveis;
-- todas as consultas do painel devolvem dados, e a página abre sem erro nem aviso, com ônibus, caminho feito, trajeto planejado e células no mapa, os três gráficos e o diagrama espaço-tempo da linha com mais ônibus;
+- todas as consultas do painel devolvem dados, e a página abre sem erro nem aviso, com ônibus, caminho feito, trajeto planejado e células no mapa, os gráficos e o diagrama espaço-tempo da linha com mais ônibus (o gráfico de intervalo só aparece quando alguma linha tem 3 intervalos ou mais; senão, a página tem de mostrar o aviso no lugar dele);
 - o catálogo que o modelo vê tem exatamente as colunas da gold;
 - o usuário `perguntas` lê a gold, mas o Trino recusa (com "Access Denied") a silver, a staging, o catálogo `system`, apagar, inserir, criar tabela, compactar, expirar snapshots, `CALL`, funções de tabela e o catálogo `lakehouse`, e a gold fica igual depois das tentativas;
 - o modelo responde perguntas com SQL que roda no Trino e volta com linhas, pelo painel e pelo `onibus perguntar`.

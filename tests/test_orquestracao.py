@@ -377,6 +377,9 @@ def test_webhook_com_erro_nao_derruba_o_sensor(monkeypatch):
 
     alertas.notificar("teste", ["detalhe"], Log())
     assert "não consegui enviar o alerta" in registrados[-1]
+    assert "HTTP 404" in registrados[-1]
+    # A URL do webhook é segredo: não vai para o log.
+    assert not any("alertas.teste" in r for r in registrados)
 
 
 def test_sem_webhook_o_alerta_so_vai_para_o_log(monkeypatch):

@@ -12,8 +12,9 @@
   - Ônibus fora de operação na hora, naquela linha e sentido: andou menos de
     `minimo_andando_por_hora_m` em trechos a 5 km/h ou mais. Parado com o GPS ligado, o ruído
     dá trechos de 0,1 a 1 km/h e, de vez em quando, um salto que quebraria a parada longa em
-    pedaços. É por viagem (linha e sentido), e não só por ônibus: na API ao vivo, o ônibus que
-    acabou de chegar e espera já no sentido de volta deixava a volta da linha a 0,6 km/h.
+    pedaços. É por viagem e sentido da API, e não só por ônibus: na API ao vivo, o ônibus que
+    acabou de chegar e espera já no sentido de volta deixava a volta da linha a 0,6 km/h. Na
+    linha circular, os dois sentidos da API são a mesma viagem do GTFS, e cada um conta à parte.
 
   Incremental: lê o dobro de `parada_longa_min` antes da janela. Uma parada cortada nesse
   limite já tem mais que `parada_longa_min` dentro do que foi lido (a folga cobre os buracos
@@ -94,7 +95,7 @@
         select
             *,
             sum(case when velocidade_kmh >= 5 then distancia_m else 0 end) over (
-                partition by prefixo, trip_id, inicio_hora
+                partition by prefixo, trip_id, sentido, inicio_hora
             ) as metros_andando_na_hora
         from em_movimento
     )

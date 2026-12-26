@@ -29,6 +29,9 @@ x-dagster: &dagster
     DAGSTER_PG_USUARIO: dagster
     DAGSTER_PG_SENHA: ${DAGSTER_PG_SENHA:-dagster-local}
     DAGSTER_PG_BANCO: dagster
+  # As execuções rodam no daemon; a UI lê a saída delas (stdout/stderr do dbt) do mesmo volume.
+  volumes:
+    - dagster-storage:/opt/dagster/home/storage
   depends_on:
     dagster-postgres:
       condition: service_healthy
@@ -351,6 +354,7 @@ services:
 
 volumes:
   dagster-postgres:
+  dagster-storage:
   ollama-modelos:
   rustfs-data:
   iceberg-catalogo:

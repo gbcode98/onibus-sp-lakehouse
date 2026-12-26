@@ -610,6 +610,17 @@ def test_pagina_avisa_quando_os_dados_sao_simulados(pagina, monkeypatch):
     assert "GTFS" in aviso and "começa com S" in aviso
 
 
+def test_onibus_sem_letreiro_nao_entra_no_filtro_de_linhas(pagina, monkeypatch):
+    # Sem letreiro, o ônibus aparece no mapa como "?", mas "?" não é uma linha para escolher.
+    sem_letreiro = _onibus().assign(letreiro=["?", "917H-10"])
+    monkeypatch.setitem(ConexaoFalsa.RESPOSTAS, "FROM silver.posicoes", lambda: sem_letreiro)
+    st.cache_data.clear()
+    at = pagina.run()
+
+    assert not at.exception
+    assert "?" not in at.multiselect(key="linhas").options
+
+
 def test_mapa_nao_volta_sozinho_a_cada_atualizacao(pagina, monkeypatch):
     at = pagina.run()
     sem_filtro = _vista_do_mapa(at)

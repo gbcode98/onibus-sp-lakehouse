@@ -298,7 +298,9 @@ unit_tests:
       12:31); ele chega mais perto às 13:05, mas é a mesma visita: não vira passagem nova.
       E passou às 12:00 (visita até 12:05) e o GPS ficou mudo até 13:10, no mesmo lugar: a
       mesma visita. F também passou às 12:00, mas foi visto a 2,2 km às 12:20 antes de voltar
-      às 13:10: passagem nova.
+      às 13:10: passagem nova. G passou às 08:20 e está parado no ponto desde então (a visita
+      gravada vai só até 10:05): continua a mesma visita, por mais horas que seja. H passou às
+      08:20, saiu às 09:00 e voltou às 12:00: a volta é outra visita, com passagem às 13:05.
     model: int_passagens
     overrides:
       macros:
@@ -318,7 +320,9 @@ unit_tests:
                   ('Z', 'S', '2026-12-19 15:00:00 UTC', '2026-12-19 15:00:00 UTC'),
                   ('D', 'S', '2026-12-19 12:20:00 UTC', '2026-12-19 12:31:00 UTC'),
                   ('E', 'S', '2026-12-19 12:00:00 UTC', '2026-12-19 12:05:00 UTC'),
-                  ('F', 'S', '2026-12-19 12:00:00 UTC', '2026-12-19 12:05:00 UTC')
+                  ('F', 'S', '2026-12-19 12:00:00 UTC', '2026-12-19 12:05:00 UTC'),
+                  ('G', 'S', '2026-12-19 08:20:00 UTC', '2026-12-19 10:05:00 UTC'),
+                  ('H', 'S', '2026-12-19 08:20:00 UTC', '2026-12-19 08:30:00 UTC')
           ) as t (prefixo, shape_id, passagem_em, visita_fim_em)
       - input: ref('int_pontos_controle')
         rows:
@@ -338,8 +342,76 @@ unit_tests:
           - {prefixo: "F", shape_id: "S", posicao_em: "2026-12-19 12:05:00 UTC", latitude: -23.5001, longitude: -46.6}
           - {prefixo: "F", shape_id: "S", posicao_em: "2026-12-19 12:20:00 UTC", latitude: -23.5200, longitude: -46.6}
           - {prefixo: "F", shape_id: "S", posicao_em: "2026-12-19 13:10:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 08:15:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 08:30:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 08:45:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 09:00:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 09:15:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 09:30:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 09:45:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 10:00:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 10:15:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 10:30:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 10:45:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 11:00:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 11:15:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 11:30:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 11:45:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 12:15:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 12:30:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 12:45:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 13:00:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "G", shape_id: "S", posicao_em: "2026-12-19 13:15:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 08:30:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 09:00:00 UTC", latitude: -23.5500, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 12:15:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 12:30:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 12:45:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 13:00:00 UTC", latitude: -23.5010, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 13:05:00 UTC", latitude: -23.5001, longitude: -46.6}
+          - {prefixo: "H", shape_id: "S", posicao_em: "2026-12-19 13:15:00 UTC", latitude: -23.5010, longitude: -46.6}
     expect:
       rows:
         - {prefixo: "A", passagem_em: "2026-12-19 13:01:00 UTC", posicoes_no_raio: 2}
         - {prefixo: "C", passagem_em: "2026-12-19 13:10:00 UTC", posicoes_no_raio: 2}
         - {prefixo: "F", passagem_em: "2026-12-19 13:10:00 UTC", posicoes_no_raio: 1}
+        - {prefixo: "H", passagem_em: "2026-12-19 13:05:00 UTC", posicoes_no_raio: 5}
+
+  - name: partida_no_incremental_depois_da_passagem_gravada
+    description: >
+      Incremental, com a janela começando às 13:00. A sai do início do traçado às 10:30,
+      passa pelo ponto às 11:00 (já gravado) e volta a passar às 13:20 sem ter sido visto no
+      início de novo: a saída das 10:30 é da volta anterior, e a passagem das 13:20 fica sem
+      partida, como na reconstrução do zero.
+    model: int_passagens
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        format: sql
+        rows: |
+          select
+              prefixo,
+              shape_id,
+              cast(passagem_em as timestamp(6) with time zone) as passagem_em,
+              cast(visita_fim_em as timestamp(6) with time zone) as visita_fim_em
+          from (
+              values
+                  ('Z', 'S', '2026-12-19 15:00:00 UTC', '2026-12-19 15:00:00 UTC'),
+                  ('A', 'S', '2026-12-19 11:00:00 UTC', '2026-12-19 11:00:00 UTC')
+          ) as t (prefixo, shape_id, passagem_em, visita_fim_em)
+      - input: ref('int_pontos_controle')
+        rows:
+          - {shape_id: "S", latitude: -23.5, longitude: -46.6, latitude_inicio: -23.6, longitude_inicio: -46.6}
+      - input: ref('stg_posicoes')
+        rows:
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 10:30:00 UTC", latitude: -23.6000, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 11:00:00 UTC", latitude: -23.5000, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 12:00:00 UTC", latitude: -23.5500, longitude: -46.6}
+          - {prefixo: "A", shape_id: "S", posicao_em: "2026-12-19 13:20:00 UTC", latitude: -23.5000, longitude: -46.6}
+    expect:
+      rows:
+        - {prefixo: "A", passagem_em: "2026-12-19 13:20:00 UTC", partida_em: null}
