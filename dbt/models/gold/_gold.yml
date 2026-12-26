@@ -42,9 +42,9 @@ models:
       - name: coeficiente_variacao
         description: Desvio padrão / média dos intervalos. Perto de 0 = ônibus bem espaçados.
       - name: comboios
-        description: Intervalos menores que 1/4 do planejado (ônibus colados).
+        description: Intervalos menores que 1/4 do planejado (ônibus colados). Nulo sem planejado.
       - name: buracos
-        description: Intervalos maiores que o dobro do planejado.
+        description: Intervalos maiores que o dobro do planejado. Nulo sem planejado.
 
   - name: qualidade_hora
     description: Posições válidas e rejeitadas por hora de captura, com o motivo das recusas.
@@ -90,6 +90,30 @@ unit_tests:
           coeficiente_variacao: 0.8
           comboios: 1
           buracos: 0
+
+  - name: headway_sem_planejado_fica_sem_comboio_e_buraco
+    description: >
+      Passagens às 9:00, 9:10 e 9:12 (horário de SP), mas o GTFS só planeja a linha a partir
+      das 15h: sem planejado, comboio e buraco ficam sem dado, e não zero.
+    model: headway_linha_hora
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_passagens')
+        rows:
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:00:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:10:00 UTC"}
+          - {letreiro: "8000-10", sentido: 1, trip_id: "8000-10-0", shape_id: "S", passagem_em: "2026-12-19 12:12:00 UTC"}
+      - input: ref('stg_frequencias')
+        rows:
+          - {trip_id: "8000-10-0", hora: 15, intervalo_s: 600}
+      - input: ref('stg_linhas')
+        rows:
+          - {trip_id: "8000-10-0", nome_linha: "Term. Lapa - Pça. Ramos De Azevedo"}
+    expect:
+      rows:
+        - {letreiro: "8000-10", hora: 9, intervalos: 2, headway_planejado_min: null, comboios: null, buracos: null}
 
   - name: headway_da_linha_circular_numa_linha_so
     description: >
@@ -262,7 +286,9 @@ unit_tests:
       No terminal, o ônibus troca de sentido e o trecho da troca não existe. A espera de A
       (6 min no sentido 1 e mais 6 min no sentido 2, no mesmo lugar) é uma parada só, de
       12 min, e sai inteira. B chega, troca de sentido e espera 4 min: na volta ele ainda
-      não andou 500 m na hora e fica de fora, mesmo tendo andado 600 m na ida.
+      não andou 500 m na hora e fica de fora, mesmo tendo andado 600 m na ida. C faz o mesmo
+      numa linha circular, em que os dois sentidos da API são a mesma viagem do GTFS: a
+      espera no sentido 2 também fica de fora.
     model: velocidade_linha_hora
     overrides:
       macros:
@@ -288,14 +314,22 @@ unit_tests:
           - {prefixo: "B", letreiro: "L", sentido: 1, trip_id: "T", posicao_anterior_em: "2026-12-19 13:01:30 UTC", posicao_em: "2026-12-19 13:02:00 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
           - {prefixo: "B", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:02:30 UTC", posicao_em: "2026-12-19 13:04:30 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 120, distancia_m: 10, velocidade_kmh: 0.3, velocidade_plausivel: true}
           - {prefixo: "B", letreiro: "L", sentido: 2, trip_id: "T2", posicao_anterior_em: "2026-12-19 13:04:30 UTC", posicao_em: "2026-12-19 13:06:30 UTC", latitude: -23.6, longitude: -46.6, intervalo_s: 120, distancia_m: 10, velocidade_kmh: 0.3, velocidade_plausivel: true}
+          - {prefixo: "C", letreiro: "C", sentido: 1, trip_id: "TC", posicao_anterior_em: "2026-12-19 13:00:00 UTC", posicao_em: "2026-12-19 13:00:30 UTC", latitude: -23.7, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "C", letreiro: "C", sentido: 1, trip_id: "TC", posicao_anterior_em: "2026-12-19 13:00:30 UTC", posicao_em: "2026-12-19 13:01:00 UTC", latitude: -23.7, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "C", letreiro: "C", sentido: 1, trip_id: "TC", posicao_anterior_em: "2026-12-19 13:01:00 UTC", posicao_em: "2026-12-19 13:01:30 UTC", latitude: -23.7, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "C", letreiro: "C", sentido: 1, trip_id: "TC", posicao_anterior_em: "2026-12-19 13:01:30 UTC", posicao_em: "2026-12-19 13:02:00 UTC", latitude: -23.7, longitude: -46.6, intervalo_s: 30, distancia_m: 150, velocidade_kmh: 18, velocidade_plausivel: true}
+          - {prefixo: "C", letreiro: "C", sentido: 2, trip_id: "TC", posicao_anterior_em: "2026-12-19 13:02:30 UTC", posicao_em: "2026-12-19 13:04:30 UTC", latitude: -23.7, longitude: -46.6, intervalo_s: 120, distancia_m: 10, velocidade_kmh: 0.3, velocidade_plausivel: true}
+          - {prefixo: "C", letreiro: "C", sentido: 2, trip_id: "TC", posicao_anterior_em: "2026-12-19 13:04:30 UTC", posicao_em: "2026-12-19 13:06:30 UTC", latitude: -23.7, longitude: -46.6, intervalo_s: 120, distancia_m: 10, velocidade_kmh: 0.3, velocidade_plausivel: true}
       - input: ref('stg_linhas')
         rows:
           - {trip_id: "T", nome_linha: "Linha"}
           - {trip_id: "T2", nome_linha: "Linha"}
+          - {trip_id: "TC", nome_linha: "Circular"}
     expect:
       rows:
         - {letreiro: "L", sentido: 1, hora: 10, deslocamentos: 8, veiculos: 2, km_percorridos: 1.2, velocidade_media_kmh: 18.0}
         - {letreiro: "L", sentido: 2, hora: 10, deslocamentos: 4, veiculos: 1, km_percorridos: 0.6, velocidade_media_kmh: 18.0}
+        - {letreiro: "C", sentido: 1, hora: 10, deslocamentos: 4, veiculos: 1, km_percorridos: 0.6, velocidade_media_kmh: 18.0}
 
   - name: qualidade_so_recalcula_a_janela
     description: >
