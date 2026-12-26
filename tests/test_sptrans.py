@@ -155,7 +155,8 @@ def test_login_com_erro_nao_expoe_o_token():
     transporte = httpx.MockTransport(lambda r: httpx.Response(503))
     cliente = ClienteOlhoVivo("SEGREDO-123", transporte=transporte)
 
-    with pytest.raises(ErroAutenticacao, match="503") as erro:
+    # Erro do servidor é passageiro: não cai na espera longa do token recusado.
+    with pytest.raises(RespostaSemPosicoes, match="503") as erro:
         cliente.autenticar()
     assert "SEGREDO-123" not in str(erro.value)
 

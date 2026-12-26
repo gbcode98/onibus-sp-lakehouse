@@ -124,6 +124,10 @@ def cmd_produtor(args: argparse.Namespace) -> None:
             "enable.idempotence": True,
             "compression.type": "zstd",
             "linger.ms": 50,
+            # Com o Redpanda fora, a mensagem espera na fila até 1 h (o padrão são 5 min). A
+            # API só devolve a última posição de cada ônibus: a que expirasse na fila não
+            # voltaria mais.
+            "message.timeout.ms": 3_600_000,
         }
     )
     parada = Parada()

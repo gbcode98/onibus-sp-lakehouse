@@ -51,7 +51,8 @@ def resumo(tabela: Table) -> dict[str, Any]:
     if "prefixo" in colunas:
         numeros["veiculos"] = len(veiculos - {None})
     if "codigo_linha" in colunas:
-        numeros["linhas_de_onibus"] = len(linhas - {None})
+        # O código da linha é por sentido (o sentido 2 soma 32768): conta linha e sentido.
+        numeros["linhas_e_sentidos"] = len(linhas - {None})
     if "capturado_em" in colunas:
         numeros["primeira_captura"] = primeira.isoformat() if primeira else None
         numeros["ultima_captura"] = ultima.isoformat() if ultima else None

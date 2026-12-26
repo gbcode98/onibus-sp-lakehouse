@@ -17,6 +17,9 @@ from onibus.sptrans import ErroAutenticacao, RespostaSemPosicoes, achatar
 
 log = logging.getLogger(__name__)
 
+# Nenhuma posição publicada ainda (diferente de uma posição sem horário, ``None``).
+_NENHUMA = object()
+
 
 class ProdutorKafka(Protocol):
     def produce(
@@ -31,7 +34,9 @@ class Produtor:
 
     A API devolve a *última* posição de cada veículo; quem não transmitiu desde a consulta
     anterior volta repetido. Com ``deduplicar`` ligado, só sai evento quando o horário da
-    posição (``posicao_em``) muda.
+    posição (``posicao_em``) muda. A comparação é por prefixo e linha: a API às vezes mostra
+    dois ônibus de mesmo prefixo, em linhas diferentes, um em cada consulta, e comparar só
+    pelo prefixo publicaria de novo a posição parada de um deles a cada alternância.
     """
 
     def __init__(
@@ -41,16 +46,19 @@ class Produtor:
         self._kafka = kafka
         self._topico = topico
         self._deduplicar = deduplicar
-        self._ultima_posicao: dict[str, str | None] = {}
+        self._ultima_posicao: dict[tuple[str, str | None], str | None] = {}
         self.falhas_entrega = 0
 
-    def _ao_entregar(self, erro: Any, mensagem: Any) -> None:
+    def _ao_entregar(
+        self, erro: Any, veiculo: tuple[str, str | None], posicao_em: str | None
+    ) -> None:
         if erro is not None:
             self.falhas_entrega += 1
             log.error("Falha ao entregar mensagem: %s", erro)
-            # Esquece a posição desse ônibus: na próxima captura ela é enviada de novo.
-            if (chave := mensagem.key()) is not None:
-                self._ultima_posicao.pop(chave.decode(), None)
+            # Esquece a posição desse ônibus (se ainda for a última publicada): se a API ainda
+            # a devolver, ela é enviada de novo na próxima captura.
+            if self._ultima_posicao.get(veiculo, _NENHUMA) == posicao_em:
+                del self._ultima_posicao[veiculo]
 
     def ciclo(self) -> int:
         capturado_em, resposta = self._fonte.capturar()
@@ -61,7 +69,9 @@ class Produtor:
             prefixo = evento["prefixo"]
             if prefixo is None:
                 continue
-            if self._deduplicar and self._ultima_posicao.get(prefixo) == evento["posicao_em"]:
+            veiculo = (prefixo, evento["letreiro"])
+            posicao_em = evento["posicao_em"]
+            if self._deduplicar and self._ultima_posicao.get(veiculo, _NENHUMA) == posicao_em:
                 continue
             # Se o produce falhar (fila local cheia com o Redpanda fora), a posição não fica
             # marcada como enviada; se a entrega falhar depois, _ao_entregar desmarca.
@@ -70,9 +80,11 @@ class Produtor:
                 value=json.dumps(evento, ensure_ascii=False).encode(),
                 key=prefixo.encode(),
                 timestamp=timestamp_ms,
-                on_delivery=self._ao_entregar,
+                on_delivery=lambda erro, _mensagem, v=veiculo, p=posicao_em: self._ao_entregar(
+                    erro, v, p
+                ),
             )
-            self._ultima_posicao[prefixo] = evento["posicao_em"]
+            self._ultima_posicao[veiculo] = posicao_em
             self._kafka.poll(0)
             enviados += 1
         pendentes = self._kafka.flush(30)

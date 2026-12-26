@@ -55,6 +55,41 @@ def test_produtor_descarta_posicao_repetida(kafka):
     )
 
 
+def test_dois_onibus_de_mesmo_prefixo_alternando_nao_repetem_a_posicao(kafka):
+    """A API às vezes mostra dois ônibus de mesmo prefixo, em linhas diferentes, um em cada
+    consulta. A posição parada de um deles não pode ser publicada de novo a cada volta."""
+
+    class FonteAlternada:
+        def __init__(self):
+            self.n = 0
+
+        def capturar(self):
+            self.n += 1
+            if self.n % 2:  # A: GPS parado
+                linha, ta = "1000-10", "2026-12-20T14:00:00Z"
+            else:  # B: andando
+                linha, ta = "2000-10", f"2026-12-20T14:{self.n:02d}:00Z"
+            veiculo = {"p": 123, "a": True, "ta": ta, "py": -23.5, "px": -46.6}
+            return AGORA, {"hr": "12:00", "l": [{"c": linha, "sl": 1, "vs": [veiculo]}]}
+
+    produtor = Produtor(FonteAlternada(), kafka, "t")
+    assert [produtor.ciclo() for _ in range(6)] == [1, 1, 0, 1, 0, 1]
+
+
+def test_posicao_sem_horario_e_publicada(kafka):
+    """Sem horário (``ta`` ausente), a posição vai para a bronze e a silver a põe na
+    quarentena com o motivo; não pode ser confundida com uma já publicada."""
+
+    class FonteSemHorario:
+        def capturar(self):
+            veiculo = {"p": 123, "py": -23.5, "px": -46.6}
+            return AGORA, {"hr": "12:00", "l": [{"c": "1000-10", "sl": 1, "vs": [veiculo]}]}
+
+    produtor = Produtor(FonteSemHorario(), kafka, "t")
+    assert [produtor.ciclo(), produtor.ciclo()] == [1, 0]
+    assert json.loads(kafka.enviadas[0]["valor"])["posicao_em"] is None
+
+
 def test_rodar_sobrevive_a_falha_na_captura(kafka):
     class FonteInstavel:
         chamadas = 0
@@ -313,7 +348,7 @@ def test_bronze_grava_no_iceberg_em_lotes(kafka, catalogo):
     numeros = resumo(tabela)
     assert numeros["registros"] == 31
     assert numeros["veiculos"] == 11
-    assert numeros["linhas_de_onibus"] == 4
+    assert numeros["linhas_e_sentidos"] == 4
     assert numeros["primeira_captura"] == AGORA.isoformat()
     # Um lote cheio (20) e o resto (11) descarregado ao parar.
     assert kafka.commits == numeros["snapshots"] == 2
