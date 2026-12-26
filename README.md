@@ -66,6 +66,8 @@ O projeto é construído em etapas, e cada uma vira um pull request.
 | 5. Painel | Streamlit: mapa ao vivo (posição e caminho dos últimos 10 min de cada ônibus, da silver; trajeto planejado do GTFS; velocidade por região da gold), diagrama espaço-tempo da linha escolhida, linhas mais lentas, intervalo entre ônibus comparado ao planejado e saúde dos dados; atualiza sozinho a cada 30 s | ✅ pronta |
 | 6. Perguntas em linguagem natural | Ollama + Qwen 3.5 (modelo aberto, local, nada pago): a pergunta vira SQL sobre a gold, conferido pelo sqlglot (só uma consulta de leitura, só as tabelas da gold, com limite de linhas) e executado com um usuário do Trino que só lê a gold; o erro volta para o modelo corrigir; resposta em uma frase, com a tabela e o SQL à vista | ✅ pronta |
 
+Com as seis etapas prontas, o projeto chegou à versão 1.0. O que entrou em cada versão está no [histórico de versões](CHANGELOG.md).
+
 ## Arquitetura
 
 ```mermaid
