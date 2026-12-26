@@ -149,10 +149,13 @@ def test_sensor_pede_a_carga_inicial_so_uma_vez(catalogo_local):
             instance=instancia, resources={"catalogo": CatalogoIceberg()}
         ) as contexto,
     ):
+        antes = datetime.now(UTC)
         pedido = gtfs_carga_inicial(contexto)
+        depois = datetime.now(UTC)
         assert isinstance(pedido, dg.RunRequest)
-        # Muda a cada hora: se a primeira carga falhar, tenta de novo na hora seguinte.
-        assert pedido.run_key == f"carga-inicial-{datetime.now(UTC):%Y%m%d%H}"
+        # Muda a cada hora: se a primeira carga falhar, tenta de novo na hora seguinte. (A hora
+        # pode virar durante a chamada: vale a de antes ou a de depois.)
+        assert pedido.run_key in {f"carga-inicial-{m:%Y%m%d%H}" for m in (antes, depois)}
 
         # Com uma carga em andamento, não pede outra.
         instancia.add_run(
