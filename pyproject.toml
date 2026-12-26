@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "onibus-sp-lakehouse"
-version = "1.0.0"
+version = "1.0.1"
 description = "Lakehouse em tempo real com as posições dos ônibus de São Paulo (API Olho Vivo)."
 readme = "README.md"
 requires-python = ">=3.12"
