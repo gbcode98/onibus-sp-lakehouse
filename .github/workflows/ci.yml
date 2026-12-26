@@ -100,6 +100,11 @@ jobs:
             --obrigatoria bronze/posicoes:recebendo_dados \
             --obrigatoria silver/posicoes:recebendo_dados
           echo "GOLD=$gold" >> "$GITHUB_ENV"
+      - name: Testes unitários do dbt, um a um no log
+        # O job do Dagster já roda todos dentro do dbt build, mas a saída do dbt fica no
+        # Dagster. Aqui eles rodam de novo pelo dbt avulso, para o nome e o resultado de cada
+        # um aparecerem no log do CI.
+        run: docker compose run --rm dbt test --select "test_type:unit"
       - name: Atualização da silver (dbt source freshness)
         run: docker compose run --rm dbt source freshness
       - name: Conferir a camada gold pelo Trino
