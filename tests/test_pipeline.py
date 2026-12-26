@@ -286,7 +286,7 @@ def _produtor_sem_token(monkeypatch):
 
 
 def test_sem_token_o_produtor_simula_sobre_o_gtfs(monkeypatch, caplog):
-    from test_simulacao import _zip
+    from test_simulacao import MEIO_DIA, _zip
 
     from onibus import gtfs
     from onibus.simulacao import FonteSimulacao
@@ -299,6 +299,9 @@ def test_sem_token_o_produtor_simula_sobre_o_gtfs(monkeypatch, caplog):
 
     assert isinstance(produtor._fonte, FonteSimulacao)
     assert urls == ["https://exemplo/gtfs.zip"]
+    # O GTFS do teste só tem viagens das 4h às 26h: com o relógio de verdade, entre 2h e 4h
+    # de São Paulo a frota fica vazia e o teste falharia conforme a hora em que roda.
+    produtor._fonte._relogio = lambda: MEIO_DIA
     assert produtor.ciclo() > 0
     assert "SPTRANS_TOKEN vazio: simulando" in caplog.text
 
