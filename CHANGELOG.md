@@ -2,10 +2,11 @@
 
 ## Não lançado
 
-Só testes e CI: o projeto em si não muda.
+Só testes, CI e a construção da imagem do Spark: o pipeline em si não muda.
 
 - **Testes unitários do dbt um a um no log do CI.** O job do Dagster já rodava todos dentro do `dbt build`, mas a saída do dbt ficava no Dagster e só aparecia no log do CI quando algo falhava. Uma etapa nova roda os testes pelo dbt avulso, logo depois da gold.
 - **Testes que dependiam da hora.** O teste do produtor sem token simulava com o relógio de verdade, e o GTFS do teste só tem viagens das 4h às 26h: de madrugada em São Paulo a frota ficava vazia e o teste falhava. Agora a simulação roda ao meio-dia. O teste do sensor do GTFS aceita a hora de antes ou de depois da chamada, caso a hora vire no meio.
+- **Jars do Spark também pelo espelho do Google.** O Maven Central limita os runners do CI com HTTP 429, e uma vez as 8 tentativas do mesmo jar esgotaram e derrubaram o CI. Agora, quando o Maven Central falha, o jar vem na mesma tentativa do espelho gratuito do Maven Central mantido pelo Google (os arquivos são os mesmos: o SHA-1 dos 6 jars confere com o do Maven Central). Só se as duas fontes falharem o script espera e tenta de novo; um 404 tira só aquela fonte. Testes novos cobrem cada caso.
 
 ## 1.0.1 (2026-12-26)
 

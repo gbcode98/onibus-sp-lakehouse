@@ -11,7 +11,8 @@ USER root
 
 # Jars baixados na construção da imagem: o job não depende da internet para subir.
 # Iceberg (runtime + S3FileIO) e o conector Kafka com as dependências que o Spark não traz.
-# Um de cada vez e com novas tentativas: o Maven Central responde 429 a rajadas do CI.
+# Um de cada vez e com novas tentativas: o Maven Central responde 429 a rajadas do CI. Quando ele
+# falha, o jar vem do espelho gratuito do Maven Central mantido pelo Google.
 COPY docker/baixar_jars.py /tmp/baixar_jars.py
 RUN python3 /tmp/baixar_jars.py /opt/spark/jars \
         ${MAVEN}/org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/${ICEBERG_VERSION}/iceberg-spark-runtime-4.1_2.13-${ICEBERG_VERSION}.jar \
