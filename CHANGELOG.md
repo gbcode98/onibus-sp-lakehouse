@@ -1,6 +1,6 @@
 # Histórico de versões
 
-## Não lançado
+## 1.0.2 (2026-12-28)
 
 Só testes, CI e a construção da imagem do Spark: o pipeline em si não muda.
 
